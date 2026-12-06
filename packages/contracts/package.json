@@ -93,7 +93,8 @@
     "./task": "./dist/task.js",
     "./transfer": "./dist/transfer.js",
     "./wanderer": "./dist/wanderer.js",
-    "./world-chat": "./dist/public/world-chat.js"
+    "./world-chat": "./dist/public/world-chat.js",
+    "./world-simulation": "./dist/public/world-simulation.js"
   },
   "files": [
     "dist"
