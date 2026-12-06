@@ -186,6 +186,13 @@ function refineProposalStatus(
       return;
     }
     case 'stale':
+      if (status.worldRevision <= status.baseWorldRevision) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'A stale proposal requires an advanced world revision',
+          path: ['worldRevision'],
+        });
+      }
       if (status.reason === undefined) {
         ctx.addIssue({
           code: 'custom',
@@ -516,7 +523,21 @@ function refineTransitionRecordSnapshot(
           path: ['application', 'applied', 'tick'],
         });
       }
+      if (applied.tick > snapshot.currentWorldTick) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'An applied transition cannot be newer than the world tick',
+          path: ['application', 'applied', 'tick'],
+        });
+      }
       return;
+    }
+    if (application.worldId !== snapshot.worldId) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The stale receipt belongs to another world',
+        path: ['application', 'worldId'],
+      });
     }
     if (application.proposalId !== proposal.proposalId) {
       ctx.addIssue({
@@ -605,7 +626,15 @@ export function parseWorldTransitionProposalStatus(
 export function parseWorldTransitionVerdictRecord(
   input: unknown,
 ): WorldTransitionVerdictRecordV1 {
-  return WorldTransitionVerdictRecordV1Schema.parse(input);
+  const record = WorldTransitionVerdictRecordV1Schema.parse(input);
+  if (record.verdict.adjudicatedProgram !== undefined) {
+    assertWorldSimulationPayloadSize(
+      record.verdict.adjudicatedProgram,
+      WORLD_SIMULATION_MAX_PROGRAM_WIRE_BYTES,
+      'World transition adjudicated program',
+    );
+  }
+  return record;
 }
 
 export function parseWorldTransitionApplicationReceipt(

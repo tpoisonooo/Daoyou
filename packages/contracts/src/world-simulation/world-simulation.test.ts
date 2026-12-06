@@ -6,6 +6,7 @@ import {
   WORLD_SIMULATION_CONTRACT_VERSION,
   WORLD_SIMULATION_DESTINATIONS,
   WORLD_SIMULATION_MAX_COMPACT_FACT_REFS,
+  WORLD_SIMULATION_MAX_PROGRAM_WIRE_BYTES,
   WORLD_SIMULATION_MESSAGE_DEFINITIONS,
   WORLD_SIMULATION_WAKE_SUBJECT,
   WorldAppliedFactRefV1Schema,
@@ -505,6 +506,31 @@ describe('world transition proposal status', () => {
       expectSchemaFailure(WorldTransitionProposalStatusV1Schema, invalid);
     }
   });
+
+  it('requires an advanced world revision for stale statuses with and without a verdict', () => {
+    const staleWithoutVerdict = {
+      ...status,
+      status: 'stale',
+      reason: '世界版本已前移',
+    };
+    const staleWithVerdict = {
+      ...status,
+      status: 'stale',
+      verdictId: VERDICT_ID,
+      decision: 'approved',
+      adjudicatedProgramHash: ORIGINAL_HASH,
+      reason: '裁决后世界版本已前移',
+    };
+
+    expectSchemaFailure(
+      WorldTransitionProposalStatusV1Schema,
+      staleWithoutVerdict,
+    );
+    expectSchemaFailure(
+      WorldTransitionProposalStatusV1Schema,
+      staleWithVerdict,
+    );
+  });
 });
 
 describe('world transition verdict records', () => {
@@ -557,6 +583,49 @@ describe('world transition verdict records', () => {
     ]) {
       expectSchemaFailure(WorldTransitionVerdictRecordV1Schema, invalid);
     }
+  });
+
+  it('rejects an adjudicated program just over the 256 KiB wire bound', () => {
+    const adjudicatedProgram = {
+      version: 1,
+      kind: 'world.mutation.program',
+      ops: Array.from({ length: 23 }, (_, index) => ({
+        op: 'schedule.create' as const,
+        scheduleId: `schedule.oversized.${index}`,
+        dueTick: 120 + index,
+        actor: { kind: 'faction' as const, id: 'wanqiao' },
+        intent: {
+          summary: '长'.repeat(500),
+          rationale: '因'.repeat(2000),
+          knowledgeRefs: Array.from({ length: 32 }, (_, refIndex) => ({
+            source: 'observation' as const,
+            refId: `obs.${index}.${refIndex}.${'x'.repeat(80)}`,
+          })),
+        },
+      })),
+    };
+    const record = {
+      ...revisedVerdictRecord,
+      verdict: {
+        ...revisedVerdict,
+        adjudicatedProgram,
+        adjudicatedProgramHash: REVISED_HASH,
+      },
+    };
+    const bytes = new TextEncoder().encode(
+      JSON.stringify(adjudicatedProgram),
+    ).byteLength;
+
+    expect(bytes).toBeGreaterThan(WORLD_SIMULATION_MAX_PROGRAM_WIRE_BYTES);
+    expect(bytes).toBeLessThan(
+      WORLD_SIMULATION_MAX_PROGRAM_WIRE_BYTES + 16 * 1024,
+    );
+    expect(WorldTransitionVerdictRecordV1Schema.safeParse(record).success).toBe(
+      true,
+    );
+    expect(() => parseWorldTransitionVerdictRecord(record)).toThrow(
+      /exceeds the 262144 byte limit/,
+    );
   });
 });
 
@@ -797,6 +866,23 @@ describe('world simulation read snapshots', () => {
     });
     expect(approved.verdict?.verdict.decision).toBe('approved');
     expect(approved.application?.status).toBe('stale');
+  });
+
+  it('rejects a stale receipt bound to another world', () => {
+    expectSchemaFailure(WorldTransitionRecordSnapshotV1Schema, {
+      ...transitionSnapshot,
+      application: { ...staleReceipt, worldId: 'world.other' },
+    });
+  });
+
+  it('rejects an applied tick newer than the snapshot tick', () => {
+    expectSchemaFailure(WorldTransitionRecordSnapshotV1Schema, {
+      ...transitionSnapshot,
+      application: {
+        ...appliedReceipt,
+        applied: { ...applied, tick: 102 },
+      },
+    });
   });
 
   it('rejects proposal, hash, verdict and revision identity drift', () => {
