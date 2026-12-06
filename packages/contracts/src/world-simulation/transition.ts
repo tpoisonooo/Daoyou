@@ -592,6 +592,14 @@ function refineTransitionRecordSnapshot(
         path: ['application', 'actualWorldRevision'],
       });
     }
+    if (application.actualWorldRevision < verdict.decidedAtWorldRevision) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'A stale receipt cannot observe the world before the verdict decision',
+        path: ['application', 'actualWorldRevision'],
+      });
+    }
   }
 }
 

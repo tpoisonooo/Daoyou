@@ -954,6 +954,21 @@ describe('world simulation read snapshots', () => {
     expect(snapshot.verdict?.decidedAtWorldRevision).toBe(6);
   });
 
+  it('rejects a stale receipt observed before the verdict decision revision', () => {
+    const inverted = {
+      ...transitionSnapshot,
+      currentWorldRevision: 7,
+      verdict: {
+        ...revisedVerdictRecord,
+        decidedAtWorldRevision: 7,
+      },
+      application: staleReceipt,
+    };
+
+    expectSchemaFailure(WorldTransitionRecordSnapshotV1Schema, inverted);
+    expect(() => parseWorldTransitionRecordSnapshot(inverted)).toThrow();
+  });
+
   it('rejects proposal, hash, verdict and revision identity drift', () => {
     const forgedApprovedVerdict = {
       ...approvedVerdict,
