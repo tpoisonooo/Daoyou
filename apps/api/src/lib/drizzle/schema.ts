@@ -3570,7 +3570,7 @@ export const worldSimulationProposals = pgTable(
     tick: bigint('tick', { mode: 'bigint' }).notNull(),
     baseWorldRevision: bigint('base_world_revision', { mode: 'bigint' }).notNull(),
     actorKind: text('actor_kind')
-      .$type<'faction' | 'npc' | 'aggregate' | 'player'>()
+      .$type<'faction' | 'npc' | 'aggregate' | 'player' | 'world'>()
       .notNull(),
     actorId: text('actor_id').notNull(),
     actorKey: text('actor_key').notNull(),
@@ -3615,7 +3615,7 @@ export const worldSimulationProposals = pgTable(
     ),
     check(
       'world_simulation_proposal_actor_valid',
-      sql`(${table.actorKind} IN ('faction', 'npc', 'aggregate', 'player') AND ${table.actorKey} = ${table.actorKind} || ':' || ${table.actorId} AND (${table.actor}->>'kind') = ${table.actorKind} AND (${table.actor}->>'id') = ${table.actorId} AND jsonb_typeof(${table.actor}) = 'object') IS TRUE`,
+      sql`(${table.actorKind} IN ('faction', 'npc', 'aggregate', 'player', 'world') AND ${table.actorKey} = ${table.actorKind} || ':' || ${table.actorId} AND (${table.actor}->>'kind') = ${table.actorKind} AND (${table.actor}->>'id') = ${table.actorId} AND jsonb_typeof(${table.actor}) = 'object' AND (${table.actorKind} <> 'world' OR ${table.actorId} = ${table.worldId})) IS TRUE`,
     ),
     check(
       'world_simulation_proposal_hash_valid',
@@ -3631,7 +3631,7 @@ export const worldSimulationProposals = pgTable(
     ),
     check(
       'world_simulation_proposal_program_valid',
-      sql`CASE WHEN jsonb_typeof(${table.originalProgram}) = 'object' AND jsonb_typeof(${table.originalProgram}->'ops') = 'array' THEN (${table.originalProgram}->>'version') = '1' AND (${table.originalProgram}->>'kind') = 'world.mutation.program' AND jsonb_array_length(${table.originalProgram}->'ops') BETWEEN 1 AND 64 AND NOT jsonb_path_exists(${table.originalProgram}->'ops', '$[*] ? (@.type() != "object" || !exists(@.op) || !(@.op == "assert.worldRevision" || @.op == "assert.stockRevision" || @.op == "assert.stockAtLeast" || @.op == "assert.cacheAvailable" || @.op == "stock.grow" || @.op == "stock.transfer" || @.op == "population.transition" || @.op == "cache.create" || @.op == "cache.claim" || @.op == "relation.upsert" || @.op == "doctrine.revise" || @.op == "schedule.create"))') ELSE false END IS TRUE`,
+      sql`CASE WHEN jsonb_typeof(${table.originalProgram}) = 'object' AND jsonb_typeof(${table.originalProgram}->'ops') = 'array' THEN (${table.originalProgram}->>'version') = '1' AND (${table.originalProgram}->>'kind') = 'world.mutation.program' AND jsonb_array_length(${table.originalProgram}->'ops') BETWEEN 1 AND 64 AND NOT jsonb_path_exists(${table.originalProgram}->'ops', '$[*] ? (@.type() != "object" || !exists(@.op) || !(@.op == "assert.worldRevision" || @.op == "assert.stockRevision" || @.op == "assert.stockAtLeast" || @.op == "assert.cacheAvailable" || @.op == "stock.grow" || @.op == "stock.transfer" || @.op == "population.transition" || @.op == "cache.create" || @.op == "cache.claim" || @.op == "cache.decay" || @.op == "npc.terminal" || @.op == "relation.upsert" || @.op == "doctrine.revise" || @.op == "schedule.create"))') ELSE false END IS TRUE`,
     ),
     check(
       'world_simulation_proposal_claim_valid',
@@ -3722,7 +3722,7 @@ export const worldSimulationVerdicts = pgTable(
     ),
     check(
       'world_simulation_verdict_program_valid',
-      sql`CASE WHEN ${table.adjudicatedProgram} IS NULL THEN true WHEN jsonb_typeof(${table.adjudicatedProgram}) = 'object' AND jsonb_typeof(${table.adjudicatedProgram}->'ops') = 'array' THEN (${table.adjudicatedProgram}->>'version') = '1' AND (${table.adjudicatedProgram}->>'kind') = 'world.mutation.program' AND jsonb_array_length(${table.adjudicatedProgram}->'ops') BETWEEN 1 AND 64 AND NOT jsonb_path_exists(${table.adjudicatedProgram}->'ops', '$[*] ? (@.type() != "object" || !exists(@.op) || !(@.op == "assert.worldRevision" || @.op == "assert.stockRevision" || @.op == "assert.stockAtLeast" || @.op == "assert.cacheAvailable" || @.op == "stock.grow" || @.op == "stock.transfer" || @.op == "population.transition" || @.op == "cache.create" || @.op == "cache.claim" || @.op == "relation.upsert" || @.op == "doctrine.revise" || @.op == "schedule.create"))') ELSE false END IS TRUE`,
+      sql`CASE WHEN ${table.adjudicatedProgram} IS NULL THEN true WHEN jsonb_typeof(${table.adjudicatedProgram}) = 'object' AND jsonb_typeof(${table.adjudicatedProgram}->'ops') = 'array' THEN (${table.adjudicatedProgram}->>'version') = '1' AND (${table.adjudicatedProgram}->>'kind') = 'world.mutation.program' AND jsonb_array_length(${table.adjudicatedProgram}->'ops') BETWEEN 1 AND 64 AND NOT jsonb_path_exists(${table.adjudicatedProgram}->'ops', '$[*] ? (@.type() != "object" || !exists(@.op) || !(@.op == "assert.worldRevision" || @.op == "assert.stockRevision" || @.op == "assert.stockAtLeast" || @.op == "assert.cacheAvailable" || @.op == "stock.grow" || @.op == "stock.transfer" || @.op == "population.transition" || @.op == "cache.create" || @.op == "cache.claim" || @.op == "cache.decay" || @.op == "npc.terminal" || @.op == "relation.upsert" || @.op == "doctrine.revise" || @.op == "schedule.create"))') ELSE false END IS TRUE`,
     ),
     check(
       'world_simulation_verdict_rationale_valid',
@@ -3853,7 +3853,18 @@ export const worldSimulationLedgerEntries = pgTable(
     toAccountKey: text('to_account_key').notNull(),
     toAccountRef: jsonb('to_account_ref').$type<WorldLedgerAccountRef>().notNull(),
     amount: bigint('amount', { mode: 'bigint' }).notNull(),
-    reason: text('reason').notNull(),
+    reason: text('reason')
+      .$type<
+        | 'harvest'
+        | 'transport'
+        | 'tribute'
+        | 'trade'
+        | 'upkeep'
+        | 'construction'
+        | 'other'
+        | 'growth'
+      >()
+      .notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -3932,7 +3943,11 @@ export const worldSimulationLedgerEntries = pgTable(
     ),
     check(
       'world_simulation_ledger_reason_valid',
-      sql`${table.reason} IN ('harvest', 'transport', 'tribute', 'trade', 'upkeep', 'construction', 'other')`,
+      sql`${table.reason} IN ('harvest', 'transport', 'tribute', 'trade', 'upkeep', 'construction', 'other', 'growth')`,
+    ),
+    check(
+      'world_simulation_ledger_growth_endpoints_valid',
+      sql`(${table.reason} <> 'growth' OR (${table.fromAccountKind} = 'mint' AND ${table.toAccountKind} = 'location')) IS TRUE`,
     ),
     check(
       'world_simulation_ledger_fact_index_valid',
@@ -3954,7 +3969,7 @@ export const worldSimulationAppliedFacts = pgTable(
       .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
     applicationId: uuid('application_id').notNull(),
     factIndex: integer('fact_index').notNull(),
-    kind: text('kind').notNull(),
+    kind: text('kind').$type<WorldFactV1['kind']>().notNull(),
     fact: jsonb('fact').$type<WorldFactV1>().notNull(),
     worldRevision: bigint('world_revision', { mode: 'bigint' }).notNull(),
     tick: bigint('tick', { mode: 'bigint' }).notNull(),
@@ -3984,7 +3999,7 @@ export const worldSimulationAppliedFacts = pgTable(
     ),
     check(
       'world_simulation_applied_fact_kind_valid',
-      sql`${table.kind} IN ('stock.grown', 'stock.transferred', 'population.transitioned', 'cache.created', 'cache.claimed', 'relation.updated', 'doctrine.revised', 'schedule.created')`,
+      sql`${table.kind} IN ('stock.grown', 'stock.transferred', 'population.transitioned', 'cache.created', 'cache.claimed', 'cache.decayed', 'npc.terminated', 'relation.updated', 'doctrine.revised', 'schedule.created')`,
     ),
     check(
       'world_simulation_applied_fact_json_valid',

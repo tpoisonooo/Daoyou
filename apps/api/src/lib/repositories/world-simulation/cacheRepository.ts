@@ -10,7 +10,7 @@ import type {
   DbTransaction,
 } from '@server/lib/drizzle/db.js';
 import { worldSimulationCaches } from '@server/lib/drizzle/schema.js';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import {
   worldActorKeyOf,
   worldLocationKeyOf,
@@ -56,6 +56,18 @@ export async function getCache(
     .where(cachePredicate(worldId, cacheId))
     .limit(1);
   return row ? toCache(row) : null;
+}
+
+export async function listCaches(
+  executor: DbExecutor,
+  worldId: string,
+): Promise<WorldCacheV1[]> {
+  const rows = await executor
+    .select()
+    .from(worldSimulationCaches)
+    .where(eq(worldSimulationCaches.worldId, worldId))
+    .orderBy(asc(worldSimulationCaches.cacheId));
+  return rows.map(toCache);
 }
 
 export async function lockCache(
@@ -145,10 +157,14 @@ export async function claimCacheCas(
     worldId: string;
     cacheId: string;
     expectedRevision: number;
+    revision: number;
     claimant: WorldActorRef;
     claimedAt?: Date;
   },
-): Promise<WorldCacheV1 | null> {
+): Promise<WorldCacheV1> {
+  if (input.revision !== input.expectedRevision + 1) {
+    throw new Error('Cache claim must advance the revision exactly once');
+  }
   const claimant = WorldActorRefSchema.parse(input.claimant);
   if (claimant.kind === 'world') {
     throw new Error('A cache claimant must be a concrete actor');
@@ -161,7 +177,7 @@ export async function claimCacheCas(
       claimedByKey: worldActorKeyOf(claimant),
       claimedBy: claimant,
       claimedAt,
-      revision: sql`${worldSimulationCaches.revision} + 1`,
+      revision: worldRevisionToDb(input.revision),
       updatedAt: new Date(),
     })
     .where(
@@ -175,7 +191,14 @@ export async function claimCacheCas(
       ),
     )
     .returning();
-  return row ? toCache(row) : null;
+  if (!row) {
+    throw new WorldSimulationConflictError(
+      'cache',
+      `${input.worldId}/${input.cacheId}`,
+      'expected revision or availability no longer matches the stored cache',
+    );
+  }
+  return toCache(row);
 }
 
 /** CAS decay; claimed caches keep their claim and cannot decay. */
@@ -185,9 +208,13 @@ export async function decayCacheCas(
     worldId: string;
     cacheId: string;
     expectedRevision: number;
+    revision: number;
     decayedAt?: Date;
   },
-): Promise<WorldCacheV1 | null> {
+): Promise<WorldCacheV1> {
+  if (input.revision !== input.expectedRevision + 1) {
+    throw new Error('Cache decay must advance the revision exactly once');
+  }
   const [row] = await tx
     .update(worldSimulationCaches)
     .set({
@@ -196,7 +223,7 @@ export async function decayCacheCas(
       claimedBy: null,
       claimedAt: null,
       decayedAt: input.decayedAt ?? new Date(),
-      revision: sql`${worldSimulationCaches.revision} + 1`,
+      revision: worldRevisionToDb(input.revision),
       updatedAt: new Date(),
     })
     .where(
@@ -210,5 +237,122 @@ export async function decayCacheCas(
       ),
     )
     .returning();
-  return row ? toCache(row) : null;
+  if (!row) {
+    throw new WorldSimulationConflictError(
+      'cache',
+      `${input.worldId}/${input.cacheId}`,
+      'expected revision or availability no longer matches the stored cache',
+    );
+  }
+  return toCache(row);
+}
+
+/**
+ * Persists the reducer's final cache state. A null expectedRevision creates the
+ * cache directly in its final status (create+claim/decay folds into one row);
+ * otherwise the row is CAS-updated to the exact final revision.
+ */
+export async function applyCacheDelta(
+  tx: DbTransaction,
+  input: {
+    worldId: string;
+    cache: WorldCacheV1;
+    expectedRevision: number | null;
+    createdWorldRevision?: number;
+    claimedAt?: Date;
+    decayedAt?: Date;
+  },
+): Promise<WorldCacheV1> {
+  const parsed = WorldCacheV1Schema.parse(input.cache);
+  if (parsed.worldId !== input.worldId) {
+    throw new Error('Cache delta belongs to a different world');
+  }
+  const claimedAt =
+    parsed.status === 'claimed' ? (input.claimedAt ?? new Date()) : null;
+  const decayedAt =
+    parsed.status === 'decayed' ? (input.decayedAt ?? new Date()) : null;
+
+  if (input.expectedRevision === null) {
+    if (
+      input.createdWorldRevision === undefined ||
+      !Number.isSafeInteger(input.createdWorldRevision) ||
+      input.createdWorldRevision < 0
+    ) {
+      throw new Error('A created cache requires its world revision');
+    }
+    const expectedCreationRevision = parsed.status === 'available' ? 0 : 1;
+    if (parsed.revision !== expectedCreationRevision) {
+      throw new Error(
+        `A newly created ${parsed.status} cache must be written at revision ${expectedCreationRevision}`,
+      );
+    }
+    const [inserted] = await tx
+      .insert(worldSimulationCaches)
+      .values({
+        worldId: parsed.worldId,
+        cacheId: parsed.cacheId,
+        locationKey: worldLocationKeyOf(parsed.location),
+        location: parsed.location,
+        sourceActorKey: worldActorKeyOf(parsed.sourceActor),
+        sourceActor: parsed.sourceActor,
+        items: parsed.items,
+        status: parsed.status,
+        claimedByKey: parsed.claimedBy
+          ? worldActorKeyOf(parsed.claimedBy)
+          : null,
+        claimedBy: parsed.claimedBy ?? null,
+        revision: worldRevisionToDb(parsed.revision),
+        createdWorldRevision: worldRevisionToDb(input.createdWorldRevision),
+        modelVersion: parsed.version,
+        claimedAt,
+        decayedAt,
+      })
+      .onConflictDoNothing({
+        target: [worldSimulationCaches.worldId, worldSimulationCaches.cacheId],
+      })
+      .returning();
+    if (!inserted) {
+      throw new WorldSimulationConflictError(
+        'cache',
+        `${parsed.worldId}/${parsed.cacheId}`,
+        'a cache already exists at the expected creation revision',
+      );
+    }
+    return toCache(inserted);
+  }
+
+  if (parsed.revision !== input.expectedRevision + 1) {
+    throw new Error('Cache delta must advance the revision exactly once');
+  }
+  const [row] = await tx
+    .update(worldSimulationCaches)
+    .set({
+      status: parsed.status,
+      claimedByKey: parsed.claimedBy
+        ? worldActorKeyOf(parsed.claimedBy)
+        : null,
+      claimedBy: parsed.claimedBy ?? null,
+      claimedAt,
+      decayedAt,
+      revision: worldRevisionToDb(parsed.revision),
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        cachePredicate(input.worldId, parsed.cacheId),
+        eq(
+          worldSimulationCaches.revision,
+          worldRevisionToDb(input.expectedRevision),
+        ),
+      ),
+    )
+    .returning();
+  if (!row) {
+    throw new WorldSimulationConflictError(
+      'cache',
+      `${input.worldId}/${parsed.cacheId}`,
+      'expected revision no longer matches the stored cache',
+    );
+  }
+  return toCache(row);
 }

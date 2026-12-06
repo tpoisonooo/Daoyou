@@ -8,6 +8,10 @@ import {
   type WorldActorRef,
   type WorldTransitionIntent,
 } from '@daoyou/game-domain/world-simulation';
+import {
+  WorldSimulationScheduleV1Schema,
+  type WorldSimulationScheduleV1,
+} from '@daoyou/game-rules/world-simulation';
 import type { DbExecutor, DbTransaction } from '@server/lib/drizzle/db.js';
 import { worldSimulationSchedules } from '@server/lib/drizzle/schema.js';
 import { randomUUID } from 'crypto';
@@ -30,6 +34,7 @@ import {
 } from './codec.js';
 import {
   WorldSimulationConflictError,
+  WorldSimulationIntegrityError,
   WorldSimulationNotFoundError,
 } from './errors.js';
 
@@ -105,6 +110,41 @@ export async function getSchedule(
   return row ? toSchedule(row) : null;
 }
 
+/**
+ * State assembly requires the creation world revision. Seed schedules carry
+ * revision 0 without an application; executor-created schedules must carry both
+ * the application identity and its world revision.
+ */
+export async function listSchedules(
+  executor: DbExecutor,
+  worldId: string,
+): Promise<WorldSimulationScheduleV1[]> {
+  const rows = await executor
+    .select()
+    .from(worldSimulationSchedules)
+    .where(eq(worldSimulationSchedules.worldId, worldId))
+    .orderBy(asc(worldSimulationSchedules.scheduleId));
+  return rows.map((row) => {
+    const schedule = toSchedule(row);
+    if (schedule.sourceWorldRevision === null) {
+      throw new WorldSimulationIntegrityError(
+        'schedule',
+        `${schedule.worldId}/${schedule.scheduleId}`,
+        'missing source world revision provenance',
+      );
+    }
+    return WorldSimulationScheduleV1Schema.parse({
+      version: 1,
+      worldId: schedule.worldId,
+      scheduleId: schedule.scheduleId,
+      dueTick: schedule.dueTick,
+      actor: schedule.actor,
+      intent: schedule.intent,
+      createdRevision: schedule.sourceWorldRevision,
+    });
+  });
+}
+
 /** Idempotent schedule creation keyed by the stable scheduleId. */
 export async function insertScheduleIfAbsent(
   executor: DbExecutor,
@@ -115,6 +155,14 @@ export async function insertScheduleIfAbsent(
   const dueTick = WorldTickSchema.parse(input.dueTick);
   const actor = WorldActorRefSchema.parse(input.actor);
   const intent = WorldTransitionIntentSchema.parse(input.intent);
+  if (
+    input.sourceApplicationId !== undefined &&
+    input.sourceWorldRevision === undefined
+  ) {
+    throw new Error(
+      'A schedule with a source application requires its world revision',
+    );
+  }
   const actorKey = worldActorKeyOf(actor);
   const [inserted] = await executor
     .insert(worldSimulationSchedules)
@@ -161,6 +209,31 @@ export async function insertScheduleIfAbsent(
     );
   }
   return { created: false, schedule: existing };
+}
+
+/**
+ * Application-created schedules must bind both the producing receipt and its
+ * world revision; state assembly rejects rows without that provenance.
+ */
+export async function insertScheduleFromApplication(
+  executor: DbExecutor,
+  input: Omit<
+    WorldScheduleInput,
+    'sourceApplicationId' | 'sourceWorldRevision'
+  > & {
+    sourceApplicationId: string;
+    sourceWorldRevision: number;
+  },
+): Promise<{ created: boolean; schedule: WorldScheduleRow }> {
+  if (input.sourceApplicationId.trim().length === 0) {
+    throw new Error('A schedule source application id cannot be empty');
+  }
+  worldRevisionToDb(input.sourceWorldRevision);
+  return insertScheduleIfAbsent(executor, {
+    ...input,
+    sourceApplicationId: input.sourceApplicationId,
+    sourceWorldRevision: input.sourceWorldRevision,
+  });
 }
 
 /**

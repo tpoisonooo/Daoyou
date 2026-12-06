@@ -6,7 +6,7 @@ import {
 } from '@daoyou/game-domain/world-simulation';
 import type { DbExecutor } from '@server/lib/drizzle/db.js';
 import { worldSimulationResourceKinds } from '@server/lib/drizzle/schema.js';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { worldAmountFromDb, worldAmountToDb } from './codec.js';
 import { WorldSimulationConflictError } from './errors.js';
 
@@ -44,6 +44,18 @@ export async function getResourceKind(
     )
     .limit(1);
   return row ? toResourceKind(row) : null;
+}
+
+export async function listResourceKinds(
+  executor: DbExecutor,
+  worldId: string,
+): Promise<WorldResourceKindV1[]> {
+  const rows = await executor
+    .select()
+    .from(worldSimulationResourceKinds)
+    .where(eq(worldSimulationResourceKinds.worldId, worldId))
+    .orderBy(asc(worldSimulationResourceKinds.resourceId));
+  return rows.map(toResourceKind);
 }
 
 /** Seed insert; duplicate resource identities must describe the same kind. */
