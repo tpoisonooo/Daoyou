@@ -163,8 +163,12 @@ export {
   WorldLocationStockV1Schema,
   WorldMintLedgerAccountSchema,
   WorldResourceKindV1Schema,
+  WorldResourceLedgerAccountRefSchema,
   WorldStockRefSchema,
+  sameWorldResourceLedgerAccount,
   sameWorldStock,
+  worldLedgerAccountKey,
+  worldResourceLedgerAccountKey,
   worldStockKey,
 } from '../world-simulation/resources.js';
 export type {
@@ -172,6 +176,7 @@ export type {
   WorldLedgerRef,
   WorldLocationStockV1,
   WorldResourceKindV1,
+  WorldResourceLedgerAccountRef,
   WorldStockRef,
 } from '../world-simulation/resources.js';
 export {

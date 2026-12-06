@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { compareWorldAmounts, WorldAmountSchema } from './amounts.js';
 import {
+  worldActorKey,
   WorldActorRefSchema,
   worldLocationKey,
   WorldLocationRefSchema,
@@ -106,6 +107,11 @@ export const WorldLedgerAccountRefSchema = z.discriminatedUnion('kind', [
   WorldBurnLedgerAccountSchema,
 ]);
 
+export const WorldResourceLedgerAccountRefSchema = z.strictObject({
+  resourceId: WorldResourceIdSchema,
+  account: WorldLedgerAccountRefSchema,
+});
+
 export const WorldLedgerRefSchema = z.strictObject({
   entryId: z.uuid(),
 });
@@ -114,6 +120,9 @@ export type WorldResourceKindV1 = z.infer<typeof WorldResourceKindV1Schema>;
 export type WorldStockRef = z.infer<typeof WorldStockRefSchema>;
 export type WorldLocationStockV1 = z.infer<typeof WorldLocationStockV1Schema>;
 export type WorldLedgerAccountRef = z.infer<typeof WorldLedgerAccountRefSchema>;
+export type WorldResourceLedgerAccountRef = z.infer<
+  typeof WorldResourceLedgerAccountRefSchema
+>;
 export type WorldLedgerRef = z.infer<typeof WorldLedgerRefSchema>;
 
 export function worldStockKey(stock: WorldStockRef): string {
@@ -125,4 +134,79 @@ export function sameWorldStock(
   right: WorldStockRef,
 ): boolean {
   return worldStockKey(left) === worldStockKey(right);
+}
+
+export function worldLedgerAccountKey(account: WorldLedgerAccountRef): string {
+  switch (account.kind) {
+    case 'location':
+      return `location:${worldLocationKey(account.location)}`;
+    case 'actor':
+      return `actor:${worldActorKey(account.actor)}`;
+    case 'escrow':
+      return `escrow:${account.escrowId}`;
+    case 'external':
+      return `external:${account.externalId}`;
+    case 'mint':
+      return 'mint';
+    case 'burn':
+      return 'burn';
+  }
+}
+
+export function worldResourceLedgerAccountKey(
+  endpoint: WorldResourceLedgerAccountRef,
+): string {
+  return `${endpoint.resourceId}#${worldLedgerAccountKey(endpoint.account)}`;
+}
+
+export function sameWorldResourceLedgerAccount(
+  left: WorldResourceLedgerAccountRef,
+  right: WorldResourceLedgerAccountRef,
+): boolean {
+  return (
+    worldResourceLedgerAccountKey(left) === worldResourceLedgerAccountKey(right)
+  );
+}
+
+/** Shared transfer invariant for IR programs and applied facts. */
+export function refineWorldStockTransferEndpoints(
+  from: WorldResourceLedgerAccountRef,
+  to: WorldResourceLedgerAccountRef,
+  ctx: z.RefinementCtx,
+): void {
+  if (from.resourceId !== to.resourceId) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Stock transfers must preserve the resource kind',
+      path: ['to', 'resourceId'],
+    });
+  }
+  if (sameWorldResourceLedgerAccount(from, to)) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Stock transfers require distinct ledger accounts',
+      path: ['to', 'account'],
+    });
+  }
+  if (from.account.kind === 'burn') {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'A burn account cannot source a stock transfer',
+      path: ['from', 'account', 'kind'],
+    });
+  }
+  if (to.account.kind === 'mint') {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'A mint account cannot receive a stock transfer',
+      path: ['to', 'account', 'kind'],
+    });
+  }
+  if (from.account.kind === 'mint' && to.account.kind === 'burn') {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'A stock transfer cannot mint directly into burn',
+      path: ['to', 'account', 'kind'],
+    });
+  }
 }

@@ -18,11 +18,14 @@ import {
   WorldRevisionSchema,
   WorldStableIdSchema,
   WorldTickSchema,
-  sameWorldLocation,
 } from './identity.js';
 import { WorldTransitionIntentSchema } from './intent.js';
 import { WorldPopulationCohortRefSchema } from './populations.js';
-import { WorldStockRefSchema } from './resources.js';
+import {
+  WorldResourceLedgerAccountRefSchema,
+  WorldStockRefSchema,
+  refineWorldStockTransferEndpoints,
+} from './resources.js';
 
 export const WORLD_MUTATION_PROGRAM_VERSION = 1;
 
@@ -84,26 +87,13 @@ export const WorldStockGrowOperationSchema = z.strictObject({
 export const WorldStockTransferOperationSchema = z
   .strictObject({
     op: z.literal('stock.transfer'),
-    from: WorldStockRefSchema,
-    to: WorldStockRefSchema,
+    from: WorldResourceLedgerAccountRefSchema,
+    to: WorldResourceLedgerAccountRefSchema,
     amount: WorldMutationAmountSchema,
     reason: z.enum(WORLD_STOCK_TRANSFER_REASONS),
   })
   .superRefine((transfer, ctx) => {
-    if (transfer.from.resourceId !== transfer.to.resourceId) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Stock transfers must preserve the resource kind',
-        path: ['to', 'resourceId'],
-      });
-    }
-    if (sameWorldLocation(transfer.from.location, transfer.to.location)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Stock transfers require distinct locations',
-        path: ['to', 'location'],
-      });
-    }
+    refineWorldStockTransferEndpoints(transfer.from, transfer.to, ctx);
   });
 
 export const WorldPopulationTransitionOperationSchema = z

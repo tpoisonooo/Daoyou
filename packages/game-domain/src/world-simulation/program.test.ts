@@ -15,7 +15,26 @@ const town = {
 const playerId = '2f0c4b7a-0d1e-4a6f-8b2c-9d3e5f607182';
 
 const herbAtFerry = { location: ferry, resourceId: 'herb.baishui' };
-const herbAtTown = { location: town, resourceId: 'herb.baishui' };
+const ferryHerbAccount = {
+  resourceId: 'herb.baishui',
+  account: { kind: 'location', location: ferry },
+} as const;
+const townHerbAccount = {
+  resourceId: 'herb.baishui',
+  account: { kind: 'location', location: town },
+} as const;
+const townPopulationAccount = {
+  resourceId: 'population.baishui-town',
+  account: { kind: 'location', location: town },
+} as const;
+const mintedHerbAccount = {
+  resourceId: 'herb.baishui',
+  account: { kind: 'mint' },
+} as const;
+const burnedHerbAccount = {
+  resourceId: 'herb.baishui',
+  account: { kind: 'burn' },
+} as const;
 
 const validOps = [
   { op: 'assert.worldRevision', expectedRevision: 4 },
@@ -34,8 +53,8 @@ const validOps = [
   },
   {
     op: 'stock.transfer',
-    from: herbAtFerry,
-    to: herbAtTown,
+    from: ferryHerbAccount,
+    to: townHerbAccount,
     amount: '25',
     reason: 'harvest',
   },
@@ -178,26 +197,64 @@ describe('world mutation program', () => {
     }
   });
 
-  it('rejects transfers that break resource or location identity', () => {
+  it('rejects transfers that break resource-scoped ledger account identity', () => {
     for (const transfer of [
       {
         op: 'stock.transfer',
-        from: herbAtFerry,
-        to: { location: town, resourceId: 'population.baishui' },
+        from: ferryHerbAccount,
+        to: townPopulationAccount,
         amount: '1',
         reason: 'transport',
       },
       {
         op: 'stock.transfer',
-        from: herbAtFerry,
-        to: herbAtFerry,
+        from: ferryHerbAccount,
+        to: ferryHerbAccount,
         amount: '1',
         reason: 'transport',
       },
       {
         op: 'stock.transfer',
-        from: herbAtFerry,
-        to: herbAtTown,
+        from: burnedHerbAccount,
+        to: townHerbAccount,
+        amount: '1',
+        reason: 'upkeep',
+      },
+      {
+        op: 'stock.transfer',
+        from: ferryHerbAccount,
+        to: mintedHerbAccount,
+        amount: '1',
+        reason: 'transport',
+      },
+      {
+        op: 'stock.transfer',
+        from: mintedHerbAccount,
+        to: burnedHerbAccount,
+        amount: '1',
+        reason: 'upkeep',
+      },
+      {
+        op: 'stock.transfer',
+        from: ferryHerbAccount,
+        to: { resourceId: 'herb.baishui', account: { kind: 'vault' } },
+        amount: '1',
+        reason: 'transport',
+      },
+      {
+        op: 'stock.transfer',
+        from: ferryHerbAccount,
+        to: {
+          ...townHerbAccount,
+          account: { ...townHerbAccount.account, extra: true },
+        },
+        amount: '1',
+        reason: 'transport',
+      },
+      {
+        op: 'stock.transfer',
+        from: ferryHerbAccount,
+        to: townHerbAccount,
         amount: '1',
         reason: 'teleport',
       },
