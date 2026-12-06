@@ -6,8 +6,10 @@ import {
   WorldMutationDeltaSchema,
   WorldPositiveAmountSchema,
 } from './amounts.js';
+import { WORLD_CACHE_DECAY_REASONS, WorldCacheItemSchema } from './caches.js';
 import {
   WorldActorRefSchema,
+  WorldKnowledgeRefSchema,
   WorldLocationRefSchema,
   WorldNpcActorRefSchema,
   WorldPlayerActorRefSchema,
@@ -29,6 +31,8 @@ export const WORLD_FACT_KINDS = [
   'population.transitioned',
   'cache.created',
   'cache.claimed',
+  'cache.decayed',
+  'npc.terminated',
   'relation.updated',
   'doctrine.revised',
   'schedule.created',
@@ -90,6 +94,24 @@ export const WorldCacheClaimedFactSchema = z.strictObject({
   claimant: WorldActorRefSchema,
 });
 
+export const WorldCacheDecayedFactSchema = z.strictObject({
+  kind: z.literal('cache.decayed'),
+  cacheId: WorldStableIdSchema,
+  location: WorldLocationRefSchema,
+  items: z.array(WorldCacheItemSchema).min(1).max(64),
+  reason: z.enum(WORLD_CACHE_DECAY_REASONS),
+});
+
+export const WorldNpcTerminatedFactSchema = z.strictObject({
+  kind: z.literal('npc.terminated'),
+  npc: WorldNpcActorRefSchema,
+  fromStatus: z.literal('active'),
+  toStatus: z.literal('dead'),
+  location: WorldLocationRefSchema,
+  cause: WorldStableIdSchema,
+  evidenceRefs: z.array(WorldKnowledgeRefSchema).min(1).max(16),
+});
+
 export const WorldRelationUpdatedFactSchema = z.strictObject({
   kind: z.literal('relation.updated'),
   npc: WorldNpcActorRefSchema,
@@ -115,6 +137,8 @@ export const WorldFactV1Schema = z.discriminatedUnion('kind', [
   WorldPopulationTransitionedFactSchema,
   WorldCacheCreatedFactSchema,
   WorldCacheClaimedFactSchema,
+  WorldCacheDecayedFactSchema,
+  WorldNpcTerminatedFactSchema,
   WorldRelationUpdatedFactSchema,
   WorldDoctrineRevisedFactSchema,
   WorldScheduleCreatedFactSchema,

@@ -41,6 +41,7 @@ export type {
   WorldMutationAmount,
 } from '../world-simulation/amounts.js';
 export {
+  WORLD_CACHE_DECAY_REASONS,
   WORLD_CACHE_STATUS_VALUES,
   WorldCacheItemSchema,
   WorldCacheV1Schema,
@@ -58,8 +59,10 @@ export {
   WORLD_FACT_KINDS,
   WorldCacheClaimedFactSchema,
   WorldCacheCreatedFactSchema,
+  WorldCacheDecayedFactSchema,
   WorldDoctrineRevisedFactSchema,
   WorldFactV1Schema,
+  WorldNpcTerminatedFactSchema,
   WorldPopulationTransitionedFactSchema,
   WorldRelationUpdatedFactSchema,
   WorldScheduleCreatedFactSchema,
@@ -136,9 +139,11 @@ export {
   WorldAssertWorldRevisionOperationSchema,
   WorldCacheClaimOperationSchema,
   WorldCacheCreateOperationSchema,
+  WorldCacheDecayOperationSchema,
   WorldDoctrineReviseOperationSchema,
   WorldMutationOperationSchema,
   WorldMutationProgramV1Schema,
+  WorldNpcTerminalOperationSchema,
   WorldPopulationTransitionOperationSchema,
   WorldRelationUpsertOperationSchema,
   WorldScheduleCreateOperationSchema,
@@ -197,5 +202,8 @@ export type {
   WorldTransitionProposalV1,
   WorldTransitionVerdictV1,
 } from '../world-simulation/transition.js';
-export { WorldStateV1Schema } from '../world-simulation/world.js';
+export {
+  WORLD_SIMULATION_TICKS_PER_DAY,
+  WorldStateV1Schema,
+} from '../world-simulation/world.js';
 export type { WorldStateV1 } from '../world-simulation/world.js';

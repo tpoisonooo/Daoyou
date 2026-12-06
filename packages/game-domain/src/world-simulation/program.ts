@@ -8,7 +8,7 @@ import {
   WorldMutationAmountSchema,
   WorldMutationDeltaSchema,
 } from './amounts.js';
-import { WorldCacheItemSchema } from './caches.js';
+import { WORLD_CACHE_DECAY_REASONS, WorldCacheItemSchema } from './caches.js';
 import {
   WorldActorRefSchema,
   WorldKnowledgeRefSchema,
@@ -39,6 +39,8 @@ export const WORLD_MUTATION_OP_KINDS = [
   'population.transition',
   'cache.create',
   'cache.claim',
+  'cache.decay',
+  'npc.terminal',
   'relation.upsert',
   'doctrine.revise',
   'schedule.create',
@@ -166,6 +168,26 @@ export const WorldCacheClaimOperationSchema = z
     }
   });
 
+/** Natural decay of an unclaimed cache. Only the world may propose it. */
+export const WorldCacheDecayOperationSchema = z.strictObject({
+  op: z.literal('cache.decay'),
+  cacheId: WorldStableIdSchema,
+  expectedRevision: WorldRevisionSchema,
+  reason: z.enum(WORLD_CACHE_DECAY_REASONS),
+});
+
+/** Deterministic death event. Only the world or the NPC itself may propose it. */
+export const WorldNpcTerminalOperationSchema = z.strictObject({
+  op: z.literal('npc.terminal'),
+  npc: WorldNpcActorRefSchema,
+  expectedRevision: WorldRevisionSchema,
+  fromStatus: z.literal('active'),
+  toStatus: z.literal('dead'),
+  location: WorldLocationRefSchema,
+  cause: WorldStableIdSchema,
+  evidenceRefs: z.array(WorldKnowledgeRefSchema).min(1).max(16),
+});
+
 export const WorldRelationUpsertOperationSchema = z.strictObject({
   op: z.literal('relation.upsert'),
   npc: WorldNpcActorRefSchema,
@@ -199,6 +221,8 @@ export const WorldMutationOperationSchema = z.discriminatedUnion('op', [
   WorldPopulationTransitionOperationSchema,
   WorldCacheCreateOperationSchema,
   WorldCacheClaimOperationSchema,
+  WorldCacheDecayOperationSchema,
+  WorldNpcTerminalOperationSchema,
   WorldRelationUpsertOperationSchema,
   WorldDoctrineReviseOperationSchema,
   WorldScheduleCreateOperationSchema,

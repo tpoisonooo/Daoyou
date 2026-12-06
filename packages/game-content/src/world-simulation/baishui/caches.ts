@@ -48,26 +48,53 @@ const CACHE_CLAIM_ORDER = NUMBERS.cachePolicy.claimOrder.map((claimant) => {
   return { kind: 'actor' as const, actor };
 });
 
+const CHANGQI_CACHE_ITEMS = [
+  {
+    itemId: BAISHUI_ITEM_IDS.herb,
+    quantity: NUMBERS.cachePolicy.herbQuantity,
+  },
+  {
+    itemId: BAISHUI_ITEM_IDS.pharmacyTally,
+    quantity: NUMBERS.cachePolicy.tallyQuantity,
+  },
+  {
+    itemId: BAISHUI_ITEM_IDS.gathererKnife,
+    quantity: NUMBERS.cachePolicy.knifeQuantity,
+  },
+];
+
+const TERMINAL_EVIDENCE_REFS = [
+  SOURCE_REFS.placeFoothillPavilion,
+  SOURCE_REFS.areaTaiyue,
+  SOURCE_REFS.npcPharmacyKeeper,
+  SOURCE_REFS.npcAhe,
+];
+
+const CHANGQI_TERMINAL_FACT = {
+  kind: 'npc.terminated',
+  npc: WORLD_ACTOR_REFS.changqi,
+  fromStatus: 'active',
+  toStatus: 'dead',
+  location: foothillPavilion,
+  cause: 'patrol-disturbance-slope-fall',
+  evidenceRefs: TERMINAL_EVIDENCE_REFS,
+} as const;
+
+const CHANGQI_CACHE_DECAY_FACT = {
+  kind: 'cache.decayed',
+  cacheId: BAISHUI_CACHE_IDS.changqiFoothillSlope,
+  location: foothillPavilion,
+  items: CHANGQI_CACHE_ITEMS,
+  reason: 'unclaimed-timeout',
+} as const;
+
 export const CHANGQI_CACHE_TEMPLATE: WorldCacheTemplateV1 =
   WorldCacheTemplateV1Schema.parse({
     version: 1,
     cacheId: BAISHUI_CACHE_IDS.changqiFoothillSlope,
     location: foothillPavilion,
     sourceActor: WORLD_ACTOR_REFS.changqi,
-    items: [
-      {
-        itemId: BAISHUI_ITEM_IDS.herb,
-        quantity: NUMBERS.cachePolicy.herbQuantity,
-      },
-      {
-        itemId: BAISHUI_ITEM_IDS.pharmacyTally,
-        quantity: NUMBERS.cachePolicy.tallyQuantity,
-      },
-      {
-        itemId: BAISHUI_ITEM_IDS.gathererKnife,
-        quantity: NUMBERS.cachePolicy.knifeQuantity,
-      },
-    ],
+    items: CHANGQI_CACHE_ITEMS,
     visibility: 'hidden',
     decayAfterTicks: NUMBERS.cachePolicy.decayAfterTicks,
     claimOrder: CACHE_CLAIM_ORDER,
@@ -100,12 +127,7 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
       provenance: 'provisional',
       sourceRefs: [SOURCE_REFS.placeFoothillPavilion, SOURCE_REFS.areaTaiyue],
     },
-    evidenceRefs: [
-      SOURCE_REFS.placeFoothillPavilion,
-      SOURCE_REFS.areaTaiyue,
-      SOURCE_REFS.npcPharmacyKeeper,
-      SOURCE_REFS.npcAhe,
-    ],
+    evidenceRefs: TERMINAL_EVIDENCE_REFS,
     preTerminalHarvest: {
       stock: terminalHarvestStock,
       amount: NUMBERS.changqi.dailyHarvest,
@@ -113,21 +135,9 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
       expectedAmountAfter: FOOTHILL_STOCK_AFTER_TERMINAL,
     },
     expectedNpcStatus: 'dead',
-    terminalFactDraft: {
-      kind: 'npc.terminated',
-      npc: WORLD_ACTOR_REFS.changqi,
-      fromStatus: 'active',
-      toStatus: 'dead',
-      location: foothillPavilion,
-      cause: 'patrol-disturbance-slope-fall',
-      evidenceRefs: [
-        SOURCE_REFS.placeFoothillPavilion,
-        SOURCE_REFS.areaTaiyue,
-        SOURCE_REFS.npcPharmacyKeeper,
-        SOURCE_REFS.npcAhe,
-      ],
-    },
+    terminalFact: CHANGQI_TERMINAL_FACT,
     cacheId: BAISHUI_CACHE_IDS.changqiFoothillSlope,
+    cacheDecayFact: CHANGQI_CACHE_DECAY_FACT,
     populationTransition: {
       cohort: BAISHUI_TOWN_POPULATION_COHORT.cohort,
       expectedRevision: WORLD_SIMULATION_INITIAL_REVISION,
@@ -151,6 +161,7 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
         amount: NUMBERS.changqi.dailyHarvest,
         reason: 'harvest',
       },
+      CHANGQI_TERMINAL_FACT,
       {
         kind: 'cache.created',
         cacheId: BAISHUI_CACHE_IDS.changqiFoothillSlope,
@@ -165,6 +176,7 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
         departures: '0',
         sizeAfter: TOWN_POPULATION_AFTER_TERMINAL,
       },
+      CHANGQI_CACHE_DECAY_FACT,
     ],
     deterministic: true,
     requiresLlm: false,
@@ -273,18 +285,6 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
           provenance: 'proposed',
           sourceRefs: [SOURCE_REFS.placeFoothillPavilion],
         },
-      },
-    ],
-    executorGaps: [
-      {
-        factKind: 'npc.terminated',
-        reason:
-          'Domain fact catalogue lacks an NPC terminal fact; the demo cannot be fully audited until the executor emits npc.terminated with from/to status, location, cause and evidence.',
-      },
-      {
-        factKind: 'cache.decayed',
-        reason:
-          'Cache status includes decayed, but no cache.decayed fact exists; decay must be explicit and auditable rather than silent deletion.',
       },
     ],
   });

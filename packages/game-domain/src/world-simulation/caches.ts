@@ -15,6 +15,12 @@ export const WORLD_CACHE_STATUS_VALUES = [
   'decayed',
 ] as const;
 
+export const WORLD_CACHE_DECAY_REASONS = [
+  'unclaimed-timeout',
+  'spoiled',
+  'scattered',
+] as const;
+
 export const WorldCacheItemSchema = z.strictObject({
   itemId: WorldStableIdSchema,
   quantity: WorldPositiveAmountSchema,

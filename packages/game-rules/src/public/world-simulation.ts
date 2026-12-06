@@ -1,5 +1,6 @@
 /** Public world-simulation rules. Keep implementation files private. */
 export {
+  WORLD_SIMULATION_GROWTH_LEDGER_REASON,
   WorldSimulationCacheClaimV1Schema,
   WorldSimulationLedgerMovementV1Schema,
   applyWorldSimulationTransition,

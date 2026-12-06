@@ -3,6 +3,7 @@ import {
   WorldAggregateActorRefSchema,
   WorldAmountSchema,
   WorldAreaLocationRefSchema,
+  WorldCacheDecayedFactSchema,
   WorldCacheItemSchema,
   WorldFactV1Schema,
   WorldFactionActorRefSchema,
@@ -15,6 +16,7 @@ import {
   WorldNpcAliasSchema,
   WorldNpcIdentityV1Schema,
   WorldNpcStateV1Schema,
+  WorldNpcTerminatedFactSchema,
   WorldPopulationCohortRefSchema,
   WorldPopulationCohortV1Schema,
   WorldPositiveAmountSchema,
@@ -884,16 +886,9 @@ export const WorldTerminalDemoV1Schema = z
       expectedAmountAfter: WorldAmountSchema,
     }),
     expectedNpcStatus: z.literal('dead'),
-    terminalFactDraft: z.strictObject({
-      kind: z.literal('npc.terminated'),
-      npc: WorldNpcActorRefSchema,
-      fromStatus: z.literal('active'),
-      toStatus: z.literal('dead'),
-      location: WorldAreaLocationRefSchema,
-      cause: z.literal('patrol-disturbance-slope-fall'),
-      evidenceRefs: z.array(WorldKnowledgeRefSchema).min(1).max(16),
-    }),
+    terminalFact: WorldNpcTerminatedFactSchema,
     cacheId: WorldStableIdSchema,
+    cacheDecayFact: WorldCacheDecayedFactSchema,
     populationTransition: z.strictObject({
       cohort: WorldPopulationCohortRefSchema,
       expectedRevision: WorldRevisionSchema,
@@ -918,17 +913,57 @@ export const WorldTerminalDemoV1Schema = z
       )
       .min(1)
       .max(16),
-    executorGaps: z
-      .array(
-        z.strictObject({
-          factKind: WorldStableIdSchema,
-          reason: z.string().trim().min(1).max(500),
-        }),
-      )
-      .min(1)
-      .max(8),
   })
   .superRefine((demo, ctx) => {
+    if (demo.terminalFact.npc.id !== demo.npc.id) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The terminal fact must name the demo NPC',
+        path: ['terminalFact', 'npc'],
+      });
+    }
+    if (!sameWorldLocation(demo.terminalFact.location, demo.location)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The terminal fact must record the demo location',
+        path: ['terminalFact', 'location'],
+      });
+    }
+    if (demo.terminalFact.cause !== demo.cause) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The terminal fact must record the demo cause',
+        path: ['terminalFact', 'cause'],
+      });
+    }
+    if (demo.cacheDecayFact.cacheId !== demo.cacheId) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The decay fact must name the demo cache',
+        path: ['cacheDecayFact', 'cacheId'],
+      });
+    }
+    if (!sameWorldLocation(demo.cacheDecayFact.location, demo.location)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The decay fact must record the demo location',
+        path: ['cacheDecayFact', 'location'],
+      });
+    }
+    if (!demo.expectedFacts.some((fact) => fact.kind === 'npc.terminated')) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The demo must expect its terminal fact',
+        path: ['expectedFacts'],
+      });
+    }
+    if (!demo.expectedFacts.some((fact) => fact.kind === 'cache.decayed')) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The demo must expect its cache decay fact',
+        path: ['expectedFacts'],
+      });
+    }
     if (
       !sameWorldLocation(demo.preTerminalHarvest.stock.location, demo.location)
     ) {
@@ -1078,6 +1113,7 @@ export const WorldNpcSeedV1Schema = z
 export const WORLD_SILENT_ZONE_FORBIDDEN_EFFECTS = [
   'cache.create',
   'cache.claim',
+  'cache.decay',
   'npc.terminal',
   'stock.transfer',
   'schedule.create',
@@ -1169,6 +1205,7 @@ export const WorldSimulationSeedMetadataV1Schema = z.strictObject({
   seedVersion: z.number().int().positive(),
   initialRevision: WorldRevisionSchema,
   initialTick: WorldTickSchema,
+  ticksPerWorldDay: z.literal(1),
   startSeason: z.enum(['spring', 'summer', 'autumn', 'winter']),
   sourceRefs: z.array(WorldKnowledgeRefSchema).min(1).max(64),
   seedHashAlgorithm: z.literal('sha256'),

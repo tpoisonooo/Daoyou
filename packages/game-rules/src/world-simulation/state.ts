@@ -224,6 +224,7 @@ export const WorldSimulationStateDeltasV1Schema = z.strictObject({
   stocks: z.array(WorldLocationStockV1Schema).max(512),
   cohorts: z.array(WorldPopulationCohortV1Schema).max(256),
   caches: z.array(WorldCacheV1Schema).max(512),
+  npcStates: z.array(WorldNpcStateV1Schema).max(256),
   relations: z.array(WorldNpcPlayerRelationV1Schema).max(4096),
   doctrines: z.array(WorldDoctrineRevisionV1Schema).max(64),
   schedules: z.array(WorldSimulationScheduleV1Schema).max(64),
@@ -516,6 +517,12 @@ export function applyWorldSimulationDeltas(
   for (const cache of deltas.caches) {
     caches.set(cache.cacheId, cache);
   }
+  const npcStates = new Map(
+    state.npcStates.map((npcState) => [worldActorKey(npcState.npc), npcState]),
+  );
+  for (const npcState of deltas.npcStates) {
+    npcStates.set(worldActorKey(npcState.npc), npcState);
+  }
   const relations = new Map(
     state.relations.map((relation) => [
       worldRelationKey(relation.npc, relation.player),
@@ -569,7 +576,7 @@ export function applyWorldSimulationDeltas(
     caches: [...caches.values()].sort((left, right) =>
       compareWorldSimulationKeys(left.cacheId, right.cacheId),
     ),
-    npcStates: [...state.npcStates].sort((left, right) =>
+    npcStates: [...npcStates.values()].sort((left, right) =>
       compareWorldSimulationKeys(
         worldActorKey(left.npc),
         worldActorKey(right.npc),

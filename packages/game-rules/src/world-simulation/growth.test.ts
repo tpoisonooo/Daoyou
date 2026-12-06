@@ -52,6 +52,43 @@ describe('deterministic stock growth settlement', () => {
     expect(result.settlement.settled).toBe(false);
   });
 
+  it('defaults to the shared one-tick world day', () => {
+    const stock = foothillHerbStock();
+    const result = settleWorldStockGrowth({
+      stock,
+      resource: herbResource,
+      growthRule: springRule,
+      currentTick: 91,
+    });
+    if (!result.ok) throw new Error(result.rejection.message);
+    expect(result.settlement.daysElapsed).toBe(1);
+    expect(result.settlement.grown).toBe('2');
+    expect(result.settlement.stock.lastSettledTick).toBe(91);
+  });
+
+  it('does not settle an already advanced day again', () => {
+    const stock = foothillHerbStock();
+    const first = settleWorldStockGrowth({
+      stock,
+      resource: herbResource,
+      growthRule: springRule,
+      currentTick: 91,
+    });
+    if (!first.ok || !first.settlement.settled) {
+      throw new Error('Expected the first settlement to advance the clock');
+    }
+    const replay = settleWorldStockGrowth({
+      stock: first.settlement.stock,
+      resource: herbResource,
+      growthRule: springRule,
+      currentTick: 91,
+    });
+    if (!replay.ok) throw new Error(replay.rejection.message);
+    expect(replay.settlement.daysElapsed).toBe(0);
+    expect(replay.settlement.settled).toBe(false);
+    expect(replay.settlement.grown).toBe('0');
+  });
+
   it('settles whole elapsed days and advances the settlement cursor', () => {
     const stock = foothillHerbStock();
     const result = settleWorldStockGrowth({

@@ -368,13 +368,25 @@ describe('world simulation subjects', () => {
     expect(
       WORLD_SIMULATION_MESSAGE_DEFINITIONS['world.simulation.wake'],
     ).toEqual({ version: 1, subject: WORLD_SIMULATION_WAKE_SUBJECT });
-    expect(WORLD_APPLIED_FACT_REF_KINDS).toHaveLength(8);
+    expect(WORLD_APPLIED_FACT_REF_KINDS).toHaveLength(10);
     expect(
       WorldAppliedFactRefV1Schema.parse({
         kind: 'stock.grown',
         ref: 'area/TN_YUE_01/baishui-ferry#herb.baijie-root',
       }).kind,
     ).toBe('stock.grown');
+    expect(
+      WorldAppliedFactRefV1Schema.parse({
+        kind: 'npc.terminated',
+        ref: 'npc:changqi',
+      }).kind,
+    ).toBe('npc.terminated');
+    expect(
+      WorldAppliedFactRefV1Schema.parse({
+        kind: 'cache.decayed',
+        ref: 'cache.changqi.foothill-slope',
+      }).kind,
+    ).toBe('cache.decayed');
   });
 });
 

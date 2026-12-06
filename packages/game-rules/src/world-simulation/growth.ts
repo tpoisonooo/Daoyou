@@ -1,4 +1,5 @@
 import {
+  WORLD_SIMULATION_TICKS_PER_DAY,
   formatWorldAmount,
   sameWorldStock,
   type WorldAmount,
@@ -35,9 +36,12 @@ export function settleWorldStockGrowth(input: {
   resource: WorldResourceKindV1;
   growthRule: WorldGrowthRuleV1;
   currentTick: WorldTick;
-  ticksPerWorldDay: number;
+  /** Defaults to the V1 shared rule: one world tick per world day. */
+  ticksPerWorldDay?: number;
 }): WorldStockGrowthSettlementResult {
-  const { stock, resource, growthRule, currentTick, ticksPerWorldDay } = input;
+  const { stock, resource, growthRule, currentTick } = input;
+  const ticksPerWorldDay =
+    input.ticksPerWorldDay ?? WORLD_SIMULATION_TICKS_PER_DAY;
   if (!Number.isSafeInteger(ticksPerWorldDay) || ticksPerWorldDay <= 0) {
     return {
       ok: false,

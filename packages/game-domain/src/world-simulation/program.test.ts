@@ -85,6 +85,22 @@ const validOps = [
     claimant: { kind: 'player', id: playerId },
   },
   {
+    op: 'cache.decay',
+    cacheId: 'cache.reed-boat',
+    expectedRevision: 3,
+    reason: 'unclaimed-timeout',
+  },
+  {
+    op: 'npc.terminal',
+    npc: { kind: 'npc', id: 'sim-npc.baishui' },
+    expectedRevision: 1,
+    fromStatus: 'active',
+    toStatus: 'dead',
+    location: ferry,
+    cause: 'patrol-disturbance-slope-fall',
+    evidenceRefs: [{ source: 'observation', refId: 'obs.slope-fall' }],
+  },
+  {
     op: 'relation.upsert',
     npc: { kind: 'npc', id: 'ahe' },
     player: { kind: 'player', id: playerId },
@@ -140,6 +156,8 @@ describe('world mutation program', () => {
       'population.transition',
       'cache.create',
       'cache.claim',
+      'cache.decay',
+      'npc.terminal',
       'relation.upsert',
       'doctrine.revise',
       'schedule.create',
@@ -363,6 +381,41 @@ describe('world mutation program', () => {
           summary: '无据变更。',
         },
       },
+    ]) {
+      expect(() =>
+        WorldMutationProgramV1Schema.parse(programWith([op])),
+      ).toThrow();
+    }
+  });
+
+  it('rejects unbounded terminal and decay operations', () => {
+    const terminal = {
+      op: 'npc.terminal',
+      npc: { kind: 'npc', id: 'sim-npc.baishui' },
+      expectedRevision: 1,
+      fromStatus: 'active',
+      toStatus: 'dead',
+      location: ferry,
+      cause: 'patrol-disturbance-slope-fall',
+      evidenceRefs: [{ source: 'observation', refId: 'obs.slope-fall' }],
+    };
+    const decay = {
+      op: 'cache.decay',
+      cacheId: 'cache.reed-boat',
+      expectedRevision: 1,
+      reason: 'unclaimed-timeout',
+    };
+    for (const op of [
+      { ...terminal, toStatus: 'missing' },
+      { ...terminal, fromStatus: 'dead' },
+      { ...terminal, npc: { kind: 'faction', id: 'wanqiao' } },
+      { ...terminal, evidenceRefs: [] },
+      { ...terminal, evidenceRefs: [{ source: 'sql', refId: 'x' }] },
+      { ...terminal, cause: '' },
+      { ...terminal, sql: 'DELETE FROM worlds' },
+      { ...decay, reason: 'vaporized' },
+      { ...decay, expectedRevision: -1 },
+      { ...decay, extra: true },
     ]) {
       expect(() =>
         WorldMutationProgramV1Schema.parse(programWith([op])),
