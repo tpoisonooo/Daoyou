@@ -708,6 +708,13 @@
       "when": 1796470335658,
       "tag": "0101_wanderer_item_sales",
       "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1796566970607,
+      "tag": "0102_world_simulation_v1",
+      "breakpoints": true
     }
   ]
 }

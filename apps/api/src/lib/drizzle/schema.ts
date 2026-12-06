@@ -29,6 +29,20 @@ import type {
   AutoStrategyBook,
 } from '@daoyou/game-domain/combat/auto';
 import type { CombatV6ReplayV1 } from '@daoyou/game-domain/combat/replay';
+import type {
+  WorldActorRef,
+  WorldCacheItem,
+  WorldFactV1,
+  WorldKnowledgeRef,
+  WorldLedgerAccountRef,
+  WorldLedgerRef,
+  WorldLocationRef,
+  WorldMutationProgramV1,
+  WorldNpcAlias,
+  WorldProgramChange,
+  WorldResourceKindV1,
+  WorldTransitionIntent,
+} from '@daoyou/game-domain/world-simulation';
 import type { MysteryCaseFile } from '@daoyou/game-domain/dungeon/mystery';
 import type {
   ResourceChangeOperation,
@@ -67,6 +81,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
   varchar,
@@ -3045,3 +3060,1011 @@ export const friendTradeSeats = pgTable('wanjiedaoyou_friend_trade_seats', {
   cultivatorId: uuid('cultivator_id').primaryKey(),
   tradeId: uuid('trade_id').notNull().references(() => friendTrades.id, { onDelete: 'cascade' }),
 }, t => [index('friend_trade_seats_trade_idx').on(t.tradeId)]);
+
+
+// ===== 世界模拟：SIM-DATA-V1 =====
+// 世界 revision、库存、提案、裁决、执行回执与账本均为永久记录；玩家/角色/认证表不参与外键级联。
+// 金额使用 bigint 保存，应用层以十进制字符串与领域模型互转，避免 JavaScript 精度丢失。
+//
+// WRITER BOUNDARY: apps/api/src/lib/repositories/world-simulation/** is the only supported writer for
+// these tables. It parses every nested JSON family with the owning domain/contract Zod schema before
+// insert/update (see the README in that directory). The CHECK constraints below are defense-in-depth
+// for top-level identities, enums, revisions, hashes and array element discriminators; they are not a
+// second implementation of the strict nested schemas. Direct SQL writes outside those repositories are
+// unsupported and can produce rows that the application readers reject.
+
+export const worldSimulationWorlds = pgTable(
+  'wanjiedaoyou_world_simulation_worlds',
+  {
+    worldId: text('world_id').primaryKey(),
+    revision: bigint('revision', { mode: 'bigint' }).notNull(),
+    tick: bigint('tick', { mode: 'bigint' }).notNull(),
+    seedVersion: integer('seed_version').notNull(),
+    seedHash: text('seed_hash').notNull(),
+    modelVersion: integer('model_version').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      'world_simulation_world_id_valid',
+      sql`${table.worldId} ~ '^world[.][a-z0-9][a-z0-9._:-]{0,57}$'`,
+    ),
+    check(
+      'world_simulation_world_seed_hash_valid',
+      sql`${table.seedHash} ~ '^sha256:[0-9a-f]{64}$'`,
+    ),
+    check(
+      'world_simulation_world_counters_valid',
+      sql`${table.revision} >= 0 AND ${table.tick} >= 0 AND ${table.seedVersion} > 0 AND ${table.modelVersion} > 0`,
+    ),
+  ],
+);
+
+export const worldSimulationLocations = pgTable(
+  'wanjiedaoyou_world_simulation_locations',
+  {
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    locationKey: text('location_key').notNull(),
+    kind: text('kind').$type<'area' | 'node'>().notNull(),
+    areaId: text('area_id'),
+    placeId: text('place_id'),
+    nodeId: text('node_id'),
+    location: jsonb('location').$type<WorldLocationRef>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'world_sim_locations_pk', columns: [table.worldId, table.locationKey] }),
+    check(
+      'world_simulation_location_stable_key_valid',
+      sql`(${table.kind} IN ('area', 'node') AND ((${table.kind} = 'area' AND ${table.areaId} IS NOT NULL AND ${table.placeId} IS NOT NULL AND ${table.nodeId} IS NULL AND ${table.locationKey} = 'area/' || ${table.areaId} || '/' || ${table.placeId}) OR (${table.kind} = 'node' AND ${table.nodeId} IS NOT NULL AND ${table.areaId} IS NULL AND ${table.placeId} IS NULL AND ${table.locationKey} = 'node/' || ${table.nodeId}))) IS TRUE`,
+    ),
+    check(
+      'world_simulation_location_json_valid',
+      sql`CASE WHEN ${table.kind} = 'area' THEN ${table.location}->>'kind' = 'area' AND ${table.location}->>'areaId' = ${table.areaId} AND ${table.location}->>'placeId' = ${table.placeId} AND ${table.locationKey} = 'area/' || ${table.areaId} || '/' || ${table.placeId} WHEN ${table.kind} = 'node' THEN ${table.location}->>'kind' = 'node' AND ${table.location}->>'nodeId' = ${table.nodeId} AND ${table.locationKey} = 'node/' || ${table.nodeId} ELSE false END IS TRUE`,
+    ),
+  ],
+);
+
+export const worldSimulationResourceKinds = pgTable(
+  'wanjiedaoyou_world_simulation_resource_kinds',
+  {
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    resourceId: text('resource_id').notNull(),
+    displayName: text('display_name').notNull(),
+    accounting: text('accounting')
+      .$type<
+        | 'conserved'
+        | 'renewable'
+        | 'depletable'
+        | 'capacity'
+        | 'informational'
+        | 'derived'
+      >()
+      .notNull(),
+    unit: text('unit').notNull(),
+    divisible: boolean('divisible').notNull(),
+    stackable: boolean('stackable').notNull(),
+    transferable: boolean('transferable').notNull(),
+    naturallyGrowing: boolean('naturally_growing').notNull(),
+    destructible: boolean('destructible').notNull(),
+    maxAmount: bigint('max_amount', { mode: 'bigint' }).notNull(),
+    definition: jsonb('definition').$type<WorldResourceKindV1>().notNull(),
+    modelVersion: integer('model_version').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'world_sim_resource_kinds_pk', columns: [table.worldId, table.resourceId] }),
+    check(
+      'world_simulation_resource_id_valid',
+      sql`${table.resourceId} ~ '^[a-z][a-z0-9]*([._-][a-z0-9]+)*$'`,
+    ),
+    check(
+      'world_simulation_resource_accounting_valid',
+      sql`${table.accounting} IN ('conserved', 'renewable', 'depletable', 'capacity', 'informational', 'derived')`,
+    ),
+    check(
+      'world_simulation_resource_amount_valid',
+      sql`${table.maxAmount} >= 0 AND ${table.maxAmount} <= 999999999999999999`,
+    ),
+    check(
+      'world_simulation_resource_definition_valid',
+      sql`CASE WHEN jsonb_typeof(${table.definition}) = 'object' THEN (${table.definition}->>'version') = '1' AND (${table.definition}->>'resourceId') = ${table.resourceId} AND (${table.definition}->>'displayName') = ${table.displayName} AND (${table.definition}->>'accounting') = ${table.accounting} AND (${table.definition}->>'unit') = ${table.unit} AND (${table.definition}->>'divisible')::boolean = ${table.divisible} AND (${table.definition}->>'stackable')::boolean = ${table.stackable} AND (${table.definition}->>'transferable')::boolean = ${table.transferable} AND (${table.definition}->>'naturallyGrowing')::boolean = ${table.naturallyGrowing} AND (${table.definition}->>'destructible')::boolean = ${table.destructible} AND (${table.definition}->>'maxAmount') = ${table.maxAmount}::text ELSE false END IS TRUE`,
+    ),
+  ],
+);
+
+export const worldSimulationActors = pgTable(
+  'wanjiedaoyou_world_simulation_actors',
+  {
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    actorKey: text('actor_key').notNull(),
+    actorKind: text('actor_kind')
+      .$type<'faction' | 'npc' | 'aggregate'>()
+      .notNull(),
+    actorId: text('actor_id').notNull(),
+    displayName: text('display_name').notNull(),
+    homeLocation: jsonb('home_location').$type<WorldLocationRef>().notNull(),
+    storyProtected: boolean('story_protected').notNull().default(false),
+    npcRole: text('npc_role').$type<'core' | 'simulated'>(),
+    sectId: text('sect_id'),
+    aliases: jsonb('aliases').$type<WorldNpcAlias[]>().notNull().default([]),
+    sourceRefs: jsonb('source_refs').$type<WorldKnowledgeRef[]>().notNull().default([]),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+    modelVersion: integer('model_version').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'world_sim_actors_pk', columns: [table.worldId, table.actorKey] }),
+    uniqueIndex('world_simulation_actor_identity_uidx').on(
+      table.worldId,
+      table.actorKind,
+      table.actorId,
+    ),
+    check(
+      'world_simulation_actor_kind_valid',
+      sql`${table.actorKind} IN ('faction', 'npc', 'aggregate')`,
+    ),
+    check(
+      'world_simulation_actor_key_valid',
+      sql`${table.actorKey} = ${table.actorKind} || ':' || ${table.actorId}`,
+    ),
+    check(
+      'world_simulation_actor_id_valid',
+      sql`${table.actorId} ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$'`,
+    ),
+    check(
+      'world_simulation_actor_npc_role_valid',
+      sql`(${table.actorKind} = 'npc') = (${table.npcRole} IS NOT NULL) AND (${table.npcRole} IS NULL OR ${table.npcRole} IN ('core', 'simulated'))`,
+    ),
+    check(
+      'world_simulation_actor_story_protection_valid',
+      sql`${table.storyProtected} = false OR ${table.actorKind} = 'npc'`,
+    ),
+    check(
+      'world_simulation_actor_home_location_valid',
+      sql`CASE WHEN ${table.homeLocation}->>'kind' = 'area' THEN ${table.homeLocation}->>'areaId' IS NOT NULL AND ${table.homeLocation}->>'placeId' IS NOT NULL ELSE ${table.homeLocation}->>'kind' = 'node' AND ${table.homeLocation}->>'nodeId' IS NOT NULL END IS TRUE`,
+    ),
+    check(
+      'world_simulation_actor_sect_valid',
+      sql`${table.sectId} IS NULL OR (${table.actorKind} = 'faction' AND ${table.sectId} ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$')`,
+    ),
+    index('world_simulation_actor_kind_idx').on(table.worldId, table.actorKind),
+  ],
+);
+
+export const worldSimulationNpcStates = pgTable(
+  'wanjiedaoyou_world_simulation_npc_states',
+  {
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    npcActorKey: text('npc_actor_key').notNull(),
+    status: text('status')
+      .$type<'active' | 'dead' | 'missing' | 'departed'>()
+      .notNull(),
+    locationKey: text('location_key').notNull(),
+    location: jsonb('location').$type<WorldLocationRef>().notNull(),
+    revision: bigint('revision', { mode: 'bigint' }).notNull(),
+    modelVersion: integer('model_version').notNull().default(1),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'world_sim_npc_states_pk', columns: [table.worldId, table.npcActorKey] }),
+    foreignKey({
+      name: 'world_sim_npc_states_actor_fk',
+      columns: [table.worldId, table.npcActorKey],
+      foreignColumns: [worldSimulationActors.worldId, worldSimulationActors.actorKey],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'world_sim_npc_states_location_fk',
+      columns: [table.worldId, table.locationKey],
+      foreignColumns: [worldSimulationLocations.worldId, worldSimulationLocations.locationKey],
+    }).onDelete('restrict'),
+    check(
+      'world_simulation_npc_state_npc_key_valid',
+      sql`${table.npcActorKey} LIKE 'npc:%'`,
+    ),
+    check(
+      'world_simulation_npc_state_status_valid',
+      sql`${table.status} IN ('active', 'dead', 'missing', 'departed')`,
+    ),
+    check(
+      'world_simulation_npc_state_revision_valid',
+      sql`${table.revision} >= 0`,
+    ),
+    check(
+      'world_simulation_npc_state_location_json_valid',
+      sql`CASE WHEN ${table.location}->>'kind' = 'area' THEN ${table.locationKey} = 'area/' || (${table.location}->>'areaId') || '/' || (${table.location}->>'placeId') WHEN ${table.location}->>'kind' = 'node' THEN ${table.locationKey} = 'node/' || (${table.location}->>'nodeId') ELSE false END IS TRUE`,
+    ),
+    index('world_simulation_npc_state_location_idx').on(
+      table.worldId,
+      table.status,
+      table.locationKey,
+    ),
+  ],
+);
+
+export const worldSimulationNpcPlayerRelations = pgTable(
+  'wanjiedaoyou_world_simulation_npc_player_relations',
+  {
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    npcActorKey: text('npc_actor_key').notNull(),
+    playerId: uuid('player_id').notNull(),
+    familiarity: integer('familiarity').notNull(),
+    trust: integer('trust').notNull(),
+    debt: integer('debt').notNull(),
+    fear: integer('fear').notNull(),
+    revision: bigint('revision', { mode: 'bigint' }).notNull(),
+    evidenceRefs: jsonb('evidence_refs').$type<WorldKnowledgeRef[]>().notNull(),
+    modelVersion: integer('model_version').notNull().default(1),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'world_sim_npc_relations_pk', columns: [table.worldId, table.npcActorKey, table.playerId] }),
+    foreignKey({
+      name: 'world_sim_npc_relations_actor_fk',
+      columns: [table.worldId, table.npcActorKey],
+      foreignColumns: [worldSimulationActors.worldId, worldSimulationActors.actorKey],
+    }).onDelete('restrict'),
+    check(
+      'world_simulation_npc_relation_npc_key_valid',
+      sql`${table.npcActorKey} LIKE 'npc:%'`,
+    ),
+    check(
+      'world_simulation_npc_relation_scores_valid',
+      sql`${table.familiarity} BETWEEN 0 AND 1000000 AND ${table.trust} BETWEEN 0 AND 1000000 AND ${table.debt} BETWEEN 0 AND 1000000 AND ${table.fear} BETWEEN 0 AND 1000000`,
+    ),
+    check(
+      'world_simulation_npc_relation_revision_valid',
+      sql`${table.revision} >= 1`,
+    ),
+    check(
+      'world_simulation_npc_relation_evidence_valid',
+      sql`CASE WHEN jsonb_typeof(${table.evidenceRefs}) = 'array' THEN jsonb_array_length(${table.evidenceRefs}) BETWEEN 1 AND 16 AND NOT jsonb_path_exists(${table.evidenceRefs}, '$[*] ? (@.type() != "object" || !exists(@.source) || !exists(@.refId))') ELSE false END IS TRUE`,
+    ),
+    index('world_simulation_npc_relation_player_idx').on(
+      table.worldId,
+      table.playerId,
+    ),
+  ],
+);
+
+export const worldSimulationDoctrineRevisions = pgTable(
+  'wanjiedaoyou_world_simulation_doctrine_revisions',
+  {
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    revisionId: text('revision_id').notNull(),
+    npcActorKey: text('npc_actor_key').notNull(),
+    basedOnRevisionId: text('based_on_revision_id'),
+    doctrineRef: text('doctrine_ref').notNull(),
+    evidenceRefs: jsonb('evidence_refs').$type<WorldKnowledgeRef[]>().notNull(),
+    summary: text('summary').notNull(),
+    worldRevision: bigint('world_revision', { mode: 'bigint' }).notNull(),
+    modelVersion: integer('model_version').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'world_sim_doctrine_pk', columns: [table.worldId, table.revisionId] }),
+    check(
+      'world_simulation_doctrine_revision_id_valid',
+      sql`${table.revisionId} ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$'`,
+    ),
+    check(
+      'world_simulation_doctrine_npc_key_valid',
+      sql`${table.npcActorKey} LIKE 'npc:%'`,
+    ),
+    check(
+      'world_simulation_doctrine_basis_valid',
+      sql`${table.basedOnRevisionId} IS NULL OR ${table.basedOnRevisionId} <> ${table.revisionId}`,
+    ),
+    check(
+      'world_simulation_doctrine_evidence_valid',
+      sql`CASE WHEN jsonb_typeof(${table.evidenceRefs}) = 'array' THEN jsonb_array_length(${table.evidenceRefs}) BETWEEN 1 AND 16 AND NOT jsonb_path_exists(${table.evidenceRefs}, '$[*] ? (@.type() != "object" || !exists(@.source) || !exists(@.refId))') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_doctrine_summary_valid',
+      sql`char_length(${table.summary}) BETWEEN 1 AND 1000`,
+    ),
+    check(
+      'world_simulation_doctrine_world_revision_valid',
+      sql`${table.worldRevision} >= 0`,
+    ),
+    index('world_simulation_doctrine_npc_idx').on(
+      table.worldId,
+      table.npcActorKey,
+      table.worldRevision,
+    ),
+  ],
+);
+
+export const worldSimulationLocationStocks = pgTable(
+  'wanjiedaoyou_world_simulation_location_stocks',
+  {
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    locationKey: text('location_key').notNull(),
+    location: jsonb('location').$type<WorldLocationRef>().notNull(),
+    resourceId: text('resource_id').notNull(),
+    amount: bigint('amount', { mode: 'bigint' }).notNull(),
+    capacity: bigint('capacity', { mode: 'bigint' }).notNull(),
+    revision: bigint('revision', { mode: 'bigint' }).notNull(),
+    lastSettledTick: bigint('last_settled_tick', { mode: 'bigint' }).notNull(),
+    modelVersion: integer('model_version').notNull().default(1),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'world_sim_stocks_pk', columns: [table.worldId, table.locationKey, table.resourceId] }),
+    foreignKey({
+      name: 'world_sim_stocks_location_fk',
+      columns: [table.worldId, table.locationKey],
+      foreignColumns: [worldSimulationLocations.worldId, worldSimulationLocations.locationKey],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'world_sim_stocks_resource_fk',
+      columns: [table.worldId, table.resourceId],
+      foreignColumns: [worldSimulationResourceKinds.worldId, worldSimulationResourceKinds.resourceId],
+    }).onDelete('restrict'),
+    check(
+      'world_simulation_stock_location_json_valid',
+      sql`CASE WHEN ${table.location}->>'kind' = 'area' THEN ${table.locationKey} = 'area/' || (${table.location}->>'areaId') || '/' || (${table.location}->>'placeId') WHEN ${table.location}->>'kind' = 'node' THEN ${table.locationKey} = 'node/' || (${table.location}->>'nodeId') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_stock_amounts_valid',
+      sql`${table.amount} >= 0 AND ${table.capacity} >= 0 AND ${table.amount} <= ${table.capacity} AND ${table.amount} <= 999999999999999999 AND ${table.capacity} <= 999999999999999999`,
+    ),
+    check(
+      'world_simulation_stock_revision_valid',
+      sql`${table.revision} >= 0 AND ${table.lastSettledTick} >= 0`,
+    ),
+    index('world_simulation_stock_resource_idx').on(
+      table.worldId,
+      table.resourceId,
+    ),
+  ],
+);
+
+export const worldSimulationPopulationCohorts = pgTable(
+  'wanjiedaoyou_world_simulation_population_cohorts',
+  {
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    cohortId: text('cohort_id').notNull(),
+    actorKey: text('actor_key').notNull(),
+    locationKey: text('location_key').notNull(),
+    location: jsonb('location').$type<WorldLocationRef>().notNull(),
+    resourceId: text('resource_id').notNull(),
+    size: bigint('size', { mode: 'bigint' }).notNull(),
+    capacity: bigint('capacity', { mode: 'bigint' }).notNull(),
+    revision: bigint('revision', { mode: 'bigint' }).notNull(),
+    modelVersion: integer('model_version').notNull().default(1),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'world_sim_population_pk', columns: [table.worldId, table.cohortId] }),
+    foreignKey({
+      name: 'world_sim_population_actor_fk',
+      columns: [table.worldId, table.actorKey],
+      foreignColumns: [worldSimulationActors.worldId, worldSimulationActors.actorKey],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'world_sim_population_location_fk',
+      columns: [table.worldId, table.locationKey],
+      foreignColumns: [worldSimulationLocations.worldId, worldSimulationLocations.locationKey],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'world_sim_population_resource_fk',
+      columns: [table.worldId, table.resourceId],
+      foreignColumns: [worldSimulationResourceKinds.worldId, worldSimulationResourceKinds.resourceId],
+    }).onDelete('restrict'),
+    check(
+      'world_simulation_population_actor_key_valid',
+      sql`${table.actorKey} LIKE 'aggregate:%'`,
+    ),
+    check(
+      'world_simulation_population_location_json_valid',
+      sql`CASE WHEN ${table.location}->>'kind' = 'area' THEN ${table.locationKey} = 'area/' || (${table.location}->>'areaId') || '/' || (${table.location}->>'placeId') WHEN ${table.location}->>'kind' = 'node' THEN ${table.locationKey} = 'node/' || (${table.location}->>'nodeId') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_population_amounts_valid',
+      sql`${table.size} >= 0 AND ${table.capacity} >= 0 AND ${table.size} <= ${table.capacity} AND ${table.size} <= 999999999999999999 AND ${table.capacity} <= 999999999999999999`,
+    ),
+    check(
+      'world_simulation_population_revision_valid',
+      sql`${table.revision} >= 0`,
+    ),
+    index('world_simulation_population_actor_idx').on(
+      table.worldId,
+      table.actorKey,
+    ),
+  ],
+);
+
+export const worldSimulationCaches = pgTable(
+  'wanjiedaoyou_world_simulation_caches',
+  {
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    cacheId: text('cache_id').notNull(),
+    locationKey: text('location_key').notNull(),
+    location: jsonb('location').$type<WorldLocationRef>().notNull(),
+    sourceActorKey: text('source_actor_key').notNull(),
+    sourceActor: jsonb('source_actor').$type<WorldActorRef>().notNull(),
+    items: jsonb('items').$type<WorldCacheItem[]>().notNull(),
+    status: text('status')
+      .$type<'available' | 'claimed' | 'decayed'>()
+      .notNull(),
+    claimedByKey: text('claimed_by_key'),
+    claimedBy: jsonb('claimed_by').$type<WorldActorRef>(),
+    revision: bigint('revision', { mode: 'bigint' }).notNull(),
+    createdWorldRevision: bigint('created_world_revision', { mode: 'bigint' }).notNull(),
+    modelVersion: integer('model_version').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
+    decayedAt: timestamp('decayed_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'world_sim_caches_pk', columns: [table.worldId, table.cacheId] }),
+    foreignKey({
+      name: 'world_sim_caches_location_fk',
+      columns: [table.worldId, table.locationKey],
+      foreignColumns: [worldSimulationLocations.worldId, worldSimulationLocations.locationKey],
+    }).onDelete('restrict'),
+    check(
+      'world_simulation_cache_id_valid',
+      sql`${table.cacheId} ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$'`,
+    ),
+    check(
+      'world_simulation_cache_status_valid',
+      sql`${table.status} IN ('available', 'claimed', 'decayed')`,
+    ),
+    check(
+      'world_simulation_cache_claim_state_valid',
+      sql`((${table.status} = 'available' AND ${table.claimedByKey} IS NULL AND ${table.claimedBy} IS NULL AND ${table.claimedAt} IS NULL AND ${table.decayedAt} IS NULL) OR (${table.status} = 'claimed' AND ${table.claimedByKey} IS NOT NULL AND ${table.claimedBy} IS NOT NULL AND ${table.claimedAt} IS NOT NULL AND ${table.decayedAt} IS NULL) OR (${table.status} = 'decayed' AND ${table.claimedByKey} IS NULL AND ${table.claimedBy} IS NULL AND ${table.claimedAt} IS NULL AND ${table.decayedAt} IS NOT NULL)) IS TRUE`,
+    ),
+    check(
+      'world_simulation_cache_source_valid',
+      sql`(jsonb_typeof(${table.sourceActor}) = 'object' AND ${table.sourceActorKey} = (${table.sourceActor}->>'kind') || ':' || (${table.sourceActor}->>'id') AND (${table.sourceActor}->>'kind') IN ('faction', 'npc', 'aggregate', 'player') AND (${table.claimedByKey} IS NULL OR (jsonb_typeof(${table.claimedBy}) = 'object' AND ${table.claimedByKey} = (${table.claimedBy}->>'kind') || ':' || (${table.claimedBy}->>'id')))) IS TRUE`,
+    ),
+    check(
+      'world_simulation_cache_items_valid',
+      sql`CASE WHEN jsonb_typeof(${table.items}) = 'array' THEN jsonb_array_length(${table.items}) BETWEEN 1 AND 64 AND NOT jsonb_path_exists(${table.items}, '$[*] ? (@.type() != "object" || !exists(@.itemId) || !exists(@.quantity))') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_cache_location_json_valid',
+      sql`CASE WHEN ${table.location}->>'kind' = 'area' THEN ${table.locationKey} = 'area/' || (${table.location}->>'areaId') || '/' || (${table.location}->>'placeId') WHEN ${table.location}->>'kind' = 'node' THEN ${table.locationKey} = 'node/' || (${table.location}->>'nodeId') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_cache_revision_valid',
+      sql`${table.revision} >= 0 AND ${table.createdWorldRevision} >= 0`,
+    ),
+    index('world_simulation_cache_location_idx').on(
+      table.worldId,
+      table.locationKey,
+      table.status,
+    ),
+  ],
+);
+
+export const worldSimulationProposals = pgTable(
+  'wanjiedaoyou_world_simulation_proposals',
+  {
+    proposalId: uuid('proposal_id').primaryKey(),
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    tick: bigint('tick', { mode: 'bigint' }).notNull(),
+    baseWorldRevision: bigint('base_world_revision', { mode: 'bigint' }).notNull(),
+    actorKind: text('actor_kind')
+      .$type<'faction' | 'npc' | 'aggregate' | 'player'>()
+      .notNull(),
+    actorId: text('actor_id').notNull(),
+    actorKey: text('actor_key').notNull(),
+    actor: jsonb('actor').$type<WorldActorRef>().notNull(),
+    intent: jsonb('intent').$type<WorldTransitionIntent>().notNull(),
+    originalProgram: jsonb('original_program')
+      .$type<WorldMutationProgramV1>()
+      .notNull(),
+    originalProgramHash: text('original_program_hash').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    modelVersion: integer('model_version').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+    adjudicationClaimedBy: text('adjudication_claimed_by'),
+    adjudicationClaimedAt: timestamp('adjudication_claimed_at', { withTimezone: true }),
+    adjudicationLeaseUntil: timestamp('adjudication_lease_until', { withTimezone: true }),
+    adjudicationAttempts: integer('adjudication_attempts').notNull().default(0),
+  },
+  (table) => [
+    unique('world_simulation_proposal_world_identity_unique').on(
+      table.worldId,
+      table.proposalId,
+    ),
+    uniqueIndex('world_simulation_proposal_idempotency_uidx').on(
+      table.worldId,
+      table.idempotencyKey,
+    ),
+    index('world_simulation_proposal_queue_idx').on(
+      table.worldId,
+      table.createdAt,
+    ),
+    index('world_simulation_proposal_base_revision_idx').on(
+      table.worldId,
+      table.baseWorldRevision,
+    ),
+    index('world_simulation_proposal_adjudication_lease_idx')
+      .on(table.worldId, table.adjudicationLeaseUntil)
+      .where(sql`${table.adjudicationLeaseUntil} IS NOT NULL`),
+    check(
+      'world_simulation_proposal_tick_valid',
+      sql`${table.tick} >= 0 AND ${table.baseWorldRevision} >= 0`,
+    ),
+    check(
+      'world_simulation_proposal_actor_valid',
+      sql`(${table.actorKind} IN ('faction', 'npc', 'aggregate', 'player') AND ${table.actorKey} = ${table.actorKind} || ':' || ${table.actorId} AND (${table.actor}->>'kind') = ${table.actorKind} AND (${table.actor}->>'id') = ${table.actorId} AND jsonb_typeof(${table.actor}) = 'object') IS TRUE`,
+    ),
+    check(
+      'world_simulation_proposal_hash_valid',
+      sql`${table.originalProgramHash} ~ '^sha256:[0-9a-f]{64}$'`,
+    ),
+    check(
+      'world_simulation_proposal_idempotency_key_valid',
+      sql`${table.idempotencyKey} ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'`,
+    ),
+    check(
+      'world_simulation_proposal_intent_valid',
+      sql`(jsonb_typeof(${table.intent}) = 'object' AND char_length(${table.intent}->>'summary') BETWEEN 1 AND 500 AND char_length(${table.intent}->>'rationale') BETWEEN 1 AND 2000 AND jsonb_typeof(${table.intent}->'knowledgeRefs') = 'array' AND NOT jsonb_path_exists(${table.intent}->'knowledgeRefs', '$[*] ? (@.type() != "object" || !exists(@.source) || !exists(@.refId))')) IS TRUE`,
+    ),
+    check(
+      'world_simulation_proposal_program_valid',
+      sql`CASE WHEN jsonb_typeof(${table.originalProgram}) = 'object' AND jsonb_typeof(${table.originalProgram}->'ops') = 'array' THEN (${table.originalProgram}->>'version') = '1' AND (${table.originalProgram}->>'kind') = 'world.mutation.program' AND jsonb_array_length(${table.originalProgram}->'ops') BETWEEN 1 AND 64 AND NOT jsonb_path_exists(${table.originalProgram}->'ops', '$[*] ? (@.type() != "object" || !exists(@.op) || !(@.op == "assert.worldRevision" || @.op == "assert.stockRevision" || @.op == "assert.stockAtLeast" || @.op == "assert.cacheAvailable" || @.op == "stock.grow" || @.op == "stock.transfer" || @.op == "population.transition" || @.op == "cache.create" || @.op == "cache.claim" || @.op == "relation.upsert" || @.op == "doctrine.revise" || @.op == "schedule.create"))') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_proposal_claim_valid',
+      sql`(${table.adjudicationAttempts} >= 0 AND ((${table.adjudicationClaimedBy} IS NULL AND ${table.adjudicationClaimedAt} IS NULL AND ${table.adjudicationLeaseUntil} IS NULL) OR (${table.adjudicationClaimedBy} IS NOT NULL AND ${table.adjudicationClaimedAt} IS NOT NULL AND ${table.adjudicationLeaseUntil} IS NOT NULL))) IS TRUE`,
+    ),
+  ],
+);
+
+export const worldSimulationVerdicts = pgTable(
+  'wanjiedaoyou_world_simulation_verdicts',
+  {
+    verdictId: uuid('verdict_id').primaryKey(),
+    proposalId: uuid('proposal_id').notNull(),
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    decidedBy: text('decided_by').$type<'rules' | 'heaven'>().notNull(),
+    decidedAt: timestamp('decided_at', { withTimezone: true }).notNull(),
+    decidedAtWorldRevision: bigint('decided_at_world_revision', {
+      mode: 'bigint',
+    }).notNull(),
+    originalProgramHash: text('original_program_hash').notNull(),
+    decision: text('decision')
+      .$type<'approved' | 'revised' | 'rejected'>()
+      .notNull(),
+    rationale: text('rationale').notNull(),
+    changes: jsonb('changes').$type<WorldProgramChange[]>().notNull(),
+    adjudicatedProgram: jsonb('adjudicated_program').$type<WorldMutationProgramV1>(),
+    adjudicatedProgramHash: text('adjudicated_program_hash'),
+    modelVersion: integer('model_version').notNull().default(1),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('world_simulation_verdict_world_chain_unique').on(
+      table.worldId,
+      table.proposalId,
+      table.verdictId,
+    ),
+    foreignKey({
+      name: 'world_sim_verdicts_proposal_chain_fk',
+      columns: [table.worldId, table.proposalId],
+      foreignColumns: [
+        worldSimulationProposals.worldId,
+        worldSimulationProposals.proposalId,
+      ],
+    }).onDelete('restrict'),
+    uniqueIndex('world_simulation_verdict_proposal_uidx').on(table.proposalId),
+    uniqueIndex('world_simulation_verdict_adjudicated_hash_uidx')
+      .on(table.worldId, table.adjudicatedProgramHash)
+      .where(
+        sql`${table.decision} <> 'rejected' AND ${table.adjudicatedProgramHash} IS NOT NULL`,
+      ),
+    index('world_simulation_verdict_world_decision_idx').on(
+      table.worldId,
+      table.decision,
+    ),
+    index('world_simulation_verdict_original_hash_idx').on(
+      table.worldId,
+      table.originalProgramHash,
+    ),
+    index('world_simulation_verdict_decision_revision_idx').on(
+      table.worldId,
+      table.decidedAtWorldRevision,
+    ),
+    check(
+      'world_simulation_verdict_decision_valid',
+      sql`${table.decision} IN ('approved', 'revised', 'rejected')`,
+    ),
+    check(
+      'world_simulation_verdict_authority_valid',
+      sql`${table.decidedBy} IN ('rules', 'heaven')`,
+    ),
+    check(
+      'world_simulation_verdict_revision_authority_valid',
+      sql`(${table.decision} <> 'revised' OR ${table.decidedBy} = 'heaven') IS TRUE`,
+    ),
+    check(
+      'world_simulation_verdict_hashes_valid',
+      sql`(${table.originalProgramHash} ~ '^sha256:[0-9a-f]{64}$' AND (${table.adjudicatedProgramHash} IS NULL OR ${table.adjudicatedProgramHash} ~ '^sha256:[0-9a-f]{64}$')) IS TRUE`,
+    ),
+    check(
+      'world_simulation_verdict_changes_valid',
+      sql`CASE WHEN jsonb_typeof(${table.changes}) = 'array' THEN jsonb_array_length(${table.changes}) <= 32 AND NOT jsonb_path_exists(${table.changes}, '$[*] ? (@.type() != "object" || !exists(@.kind) || !(@.kind == "added" || @.kind == "removed" || @.kind == "replaced"))') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_verdict_outcome_valid',
+      sql`CASE WHEN jsonb_typeof(${table.changes}) = 'array' THEN (${table.decision} = 'approved' AND ${table.adjudicatedProgram} IS NOT NULL AND ${table.adjudicatedProgramHash} = ${table.originalProgramHash} AND jsonb_array_length(${table.changes}) = 0) OR (${table.decision} = 'revised' AND ${table.adjudicatedProgram} IS NOT NULL AND ${table.adjudicatedProgramHash} IS NOT NULL AND ${table.adjudicatedProgramHash} <> ${table.originalProgramHash} AND jsonb_array_length(${table.changes}) > 0) OR (${table.decision} = 'rejected' AND ${table.adjudicatedProgram} IS NULL AND ${table.adjudicatedProgramHash} IS NULL AND jsonb_array_length(${table.changes}) = 0) ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_verdict_program_valid',
+      sql`CASE WHEN ${table.adjudicatedProgram} IS NULL THEN true WHEN jsonb_typeof(${table.adjudicatedProgram}) = 'object' AND jsonb_typeof(${table.adjudicatedProgram}->'ops') = 'array' THEN (${table.adjudicatedProgram}->>'version') = '1' AND (${table.adjudicatedProgram}->>'kind') = 'world.mutation.program' AND jsonb_array_length(${table.adjudicatedProgram}->'ops') BETWEEN 1 AND 64 AND NOT jsonb_path_exists(${table.adjudicatedProgram}->'ops', '$[*] ? (@.type() != "object" || !exists(@.op) || !(@.op == "assert.worldRevision" || @.op == "assert.stockRevision" || @.op == "assert.stockAtLeast" || @.op == "assert.cacheAvailable" || @.op == "stock.grow" || @.op == "stock.transfer" || @.op == "population.transition" || @.op == "cache.create" || @.op == "cache.claim" || @.op == "relation.upsert" || @.op == "doctrine.revise" || @.op == "schedule.create"))') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_verdict_rationale_valid',
+      sql`char_length(${table.rationale}) BETWEEN 1 AND 4000`,
+    ),
+    check(
+      'world_simulation_verdict_decided_revision_valid',
+      sql`${table.decidedAtWorldRevision} >= 0 AND ${table.decidedAtWorldRevision} <= 9007199254740991`,
+    ),
+    check(
+      'world_simulation_verdict_model_version_valid',
+      sql`${table.modelVersion} = 1`,
+    ),
+  ],
+);
+
+export const worldSimulationApplications = pgTable(
+  'wanjiedaoyou_world_simulation_applications',
+  {
+    applicationId: uuid('application_id').primaryKey().defaultRandom(),
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    proposalId: uuid('proposal_id').notNull(),
+    verdictId: uuid('verdict_id').notNull(),
+    status: text('status').$type<'applied' | 'stale'>().notNull(),
+    originalProgramHash: text('original_program_hash').notNull(),
+    adjudicatedProgramHash: text('adjudicated_program_hash').notNull(),
+    fromWorldRevision: bigint('from_world_revision', { mode: 'bigint' }),
+    toWorldRevision: bigint('to_world_revision', { mode: 'bigint' }),
+    tick: bigint('tick', { mode: 'bigint' }),
+    facts: jsonb('facts').$type<WorldFactV1[]>(),
+    ledgerRefs: jsonb('ledger_refs').$type<WorldLedgerRef[]>(),
+    expectedWorldRevision: bigint('expected_world_revision', {
+      mode: 'bigint',
+    }),
+    actualWorldRevision: bigint('actual_world_revision', { mode: 'bigint' }),
+    reason: text('reason'),
+    modelVersion: integer('model_version').notNull().default(1),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    observedAt: timestamp('observed_at', { withTimezone: true }),
+  },
+  (table) => [
+    unique('world_simulation_application_world_identity_unique').on(
+      table.worldId,
+      table.applicationId,
+    ),
+    foreignKey({
+      name: 'world_sim_applications_verdict_chain_fk',
+      columns: [table.worldId, table.proposalId, table.verdictId],
+      foreignColumns: [
+        worldSimulationVerdicts.worldId,
+        worldSimulationVerdicts.proposalId,
+        worldSimulationVerdicts.verdictId,
+      ],
+    }).onDelete('restrict'),
+    uniqueIndex('world_simulation_application_world_proposal_uidx').on(
+      table.worldId,
+      table.proposalId,
+    ),
+    uniqueIndex('world_simulation_application_exactly_once_uidx').on(
+      table.worldId,
+      table.proposalId,
+      table.verdictId,
+      table.adjudicatedProgramHash,
+    ),
+    uniqueIndex('world_simulation_application_revision_uidx')
+      .on(table.worldId, table.toWorldRevision)
+      .where(sql`${table.status} = 'applied' AND ${table.toWorldRevision} IS NOT NULL`),
+    index('world_simulation_application_from_revision_idx')
+      .on(table.worldId, table.fromWorldRevision)
+      .where(sql`${table.status} = 'applied'`),
+    index('world_simulation_application_stale_idx').on(
+      table.worldId,
+      table.status,
+      table.actualWorldRevision,
+    ),
+    check(
+      'world_simulation_application_status_valid',
+      sql`${table.status} IN ('applied', 'stale')`,
+    ),
+    check(
+      'world_simulation_application_status_shape_valid',
+      sql`CASE WHEN ${table.status} = 'applied' THEN ${table.fromWorldRevision} IS NOT NULL AND ${table.toWorldRevision} IS NOT NULL AND ${table.tick} IS NOT NULL AND ${table.facts} IS NOT NULL AND ${table.ledgerRefs} IS NOT NULL AND ${table.appliedAt} IS NOT NULL AND ${table.expectedWorldRevision} IS NULL AND ${table.actualWorldRevision} IS NULL AND ${table.reason} IS NULL AND ${table.observedAt} IS NULL WHEN ${table.status} = 'stale' THEN ${table.fromWorldRevision} IS NULL AND ${table.toWorldRevision} IS NULL AND ${table.tick} IS NULL AND ${table.facts} IS NULL AND ${table.ledgerRefs} IS NULL AND ${table.appliedAt} IS NULL AND ${table.expectedWorldRevision} IS NOT NULL AND ${table.actualWorldRevision} IS NOT NULL AND ${table.reason} IS NOT NULL AND ${table.observedAt} IS NOT NULL ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_application_revision_valid',
+      sql`CASE WHEN ${table.status} = 'applied' THEN ${table.fromWorldRevision} >= 0 AND ${table.toWorldRevision} = ${table.fromWorldRevision} + 1 AND ${table.tick} >= 0 WHEN ${table.status} = 'stale' THEN ${table.expectedWorldRevision} >= 0 AND ${table.actualWorldRevision} > ${table.expectedWorldRevision} ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_application_hashes_valid',
+      sql`(${table.originalProgramHash} ~ '^sha256:[0-9a-f]{64}$' AND ${table.adjudicatedProgramHash} ~ '^sha256:[0-9a-f]{64}$') IS TRUE`,
+    ),
+    check(
+      'world_simulation_application_facts_valid',
+      sql`CASE WHEN ${table.status} = 'stale' THEN true WHEN jsonb_typeof(${table.facts}) = 'array' AND jsonb_typeof(${table.ledgerRefs}) = 'array' THEN jsonb_array_length(${table.facts}) <= 256 AND jsonb_array_length(${table.ledgerRefs}) <= 256 AND NOT jsonb_path_exists(${table.facts}, '$[*] ? (@.type() != "object" || !exists(@.kind))') AND NOT jsonb_path_exists(${table.ledgerRefs}, '$[*] ? (@.type() != "object" || !exists(@.entryId))') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_application_reason_valid',
+      sql`(${table.status} <> 'stale' OR char_length(${table.reason}) BETWEEN 1 AND 1000) IS TRUE`,
+    ),
+    check(
+      'world_simulation_application_model_version_valid',
+      sql`${table.modelVersion} = 1`,
+    ),
+  ],
+);
+
+export const worldSimulationLedgerEntries = pgTable(
+  'wanjiedaoyou_world_simulation_ledger_entries',
+  {
+    entryId: uuid('entry_id').primaryKey().defaultRandom(),
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    applicationId: uuid('application_id'),
+    factIndex: integer('fact_index'),
+    worldRevision: bigint('world_revision', { mode: 'bigint' }).notNull(),
+    resourceId: text('resource_id').notNull(),
+    fromAccountKind: text('from_account_kind')
+      .$type<'location' | 'actor' | 'escrow' | 'external' | 'mint' | 'burn'>()
+      .notNull(),
+    fromAccountKey: text('from_account_key').notNull(),
+    fromAccountRef: jsonb('from_account_ref').$type<WorldLedgerAccountRef>().notNull(),
+    toAccountKind: text('to_account_kind')
+      .$type<'location' | 'actor' | 'escrow' | 'external' | 'mint' | 'burn'>()
+      .notNull(),
+    toAccountKey: text('to_account_key').notNull(),
+    toAccountRef: jsonb('to_account_ref').$type<WorldLedgerAccountRef>().notNull(),
+    amount: bigint('amount', { mode: 'bigint' }).notNull(),
+    reason: text('reason').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'world_sim_ledger_application_chain_fk',
+      columns: [table.worldId, table.applicationId],
+      foreignColumns: [
+        worldSimulationApplications.worldId,
+        worldSimulationApplications.applicationId,
+      ],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'world_sim_ledger_resource_fk',
+      columns: [table.worldId, table.resourceId],
+      foreignColumns: [
+        worldSimulationResourceKinds.worldId,
+        worldSimulationResourceKinds.resourceId,
+      ],
+    }).onDelete('restrict'),
+    uniqueIndex('world_simulation_ledger_application_fact_uidx')
+      .on(table.applicationId, table.factIndex)
+      .where(sql`${table.applicationId} IS NOT NULL AND ${table.factIndex} IS NOT NULL`),
+    index('world_simulation_ledger_from_account_idx').on(
+      table.worldId,
+      table.resourceId,
+      table.fromAccountKey,
+    ),
+    index('world_simulation_ledger_to_account_idx').on(
+      table.worldId,
+      table.resourceId,
+      table.toAccountKey,
+    ),
+    index('world_simulation_ledger_revision_idx').on(
+      table.worldId,
+      table.worldRevision,
+    ),
+    index('world_simulation_ledger_application_idx').on(table.applicationId),
+    check(
+      'world_simulation_ledger_account_kinds_valid',
+      sql`(${table.fromAccountKind} IN ('location', 'actor', 'escrow', 'external', 'mint', 'burn') AND ${table.toAccountKind} IN ('location', 'actor', 'escrow', 'external', 'mint', 'burn')) IS TRUE`,
+    ),
+    check(
+      'world_simulation_ledger_account_refs_valid',
+      sql`(jsonb_typeof(${table.fromAccountRef}) = 'object' AND jsonb_typeof(${table.toAccountRef}) = 'object' AND (${table.fromAccountRef}->>'kind') = ${table.fromAccountKind} AND (${table.toAccountRef}->>'kind') = ${table.toAccountKind}) IS TRUE`,
+    ),
+    check(
+      'world_simulation_ledger_endpoints_valid',
+      sql`(${table.fromAccountRef} <> ${table.toAccountRef} AND ${table.fromAccountKind} <> 'burn' AND ${table.toAccountKind} <> 'mint' AND NOT (${table.fromAccountKind} = 'mint' AND ${table.toAccountKind} = 'burn')) IS TRUE`,
+    ),
+    check(
+      'world_simulation_ledger_canonical_keys_valid',
+      sql`(${table.fromAccountKey} = CASE ${table.fromAccountKind}
+        WHEN 'location' THEN CASE WHEN ${table.fromAccountRef}->'location'->>'kind' = 'area' THEN 'location:area/' || (${table.fromAccountRef}->'location'->>'areaId') || '/' || (${table.fromAccountRef}->'location'->>'placeId') WHEN ${table.fromAccountRef}->'location'->>'kind' = 'node' THEN 'location:node/' || (${table.fromAccountRef}->'location'->>'nodeId') ELSE NULL END
+        WHEN 'actor' THEN 'actor:' || (${table.fromAccountRef}->'actor'->>'kind') || ':' || (${table.fromAccountRef}->'actor'->>'id')
+        WHEN 'escrow' THEN 'escrow:' || (${table.fromAccountRef}->>'escrowId')
+        WHEN 'external' THEN 'external:' || (${table.fromAccountRef}->>'externalId')
+        WHEN 'mint' THEN 'mint'
+        WHEN 'burn' THEN 'burn'
+        ELSE NULL END
+        AND ${table.toAccountKey} = CASE ${table.toAccountKind}
+        WHEN 'location' THEN CASE WHEN ${table.toAccountRef}->'location'->>'kind' = 'area' THEN 'location:area/' || (${table.toAccountRef}->'location'->>'areaId') || '/' || (${table.toAccountRef}->'location'->>'placeId') WHEN ${table.toAccountRef}->'location'->>'kind' = 'node' THEN 'location:node/' || (${table.toAccountRef}->'location'->>'nodeId') ELSE NULL END
+        WHEN 'actor' THEN 'actor:' || (${table.toAccountRef}->'actor'->>'kind') || ':' || (${table.toAccountRef}->'actor'->>'id')
+        WHEN 'escrow' THEN 'escrow:' || (${table.toAccountRef}->>'escrowId')
+        WHEN 'external' THEN 'external:' || (${table.toAccountRef}->>'externalId')
+        WHEN 'mint' THEN 'mint'
+        WHEN 'burn' THEN 'burn'
+        ELSE NULL END) IS TRUE`,
+    ),
+    check(
+      'world_simulation_ledger_application_fact_pairing_valid',
+      sql`((${table.applicationId} IS NULL) = (${table.factIndex} IS NULL)) IS TRUE`,
+    ),
+    check(
+      'world_simulation_ledger_amount_valid',
+      sql`(${table.amount} > 0 AND ${table.amount} <= 999999999999999999) IS TRUE`,
+    ),
+    check(
+      'world_simulation_ledger_reason_valid',
+      sql`${table.reason} IN ('harvest', 'transport', 'tribute', 'trade', 'upkeep', 'construction', 'other')`,
+    ),
+    check(
+      'world_simulation_ledger_fact_index_valid',
+      sql`(${table.factIndex} IS NULL OR ${table.factIndex} BETWEEN 0 AND 255) IS TRUE`,
+    ),
+    check(
+      'world_simulation_ledger_revision_valid',
+      sql`${table.worldRevision} >= 0`,
+    ),
+  ],
+);
+
+export const worldSimulationAppliedFacts = pgTable(
+  'wanjiedaoyou_world_simulation_applied_facts',
+  {
+    factId: uuid('fact_id').primaryKey().defaultRandom(),
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    applicationId: uuid('application_id').notNull(),
+    factIndex: integer('fact_index').notNull(),
+    kind: text('kind').notNull(),
+    fact: jsonb('fact').$type<WorldFactV1>().notNull(),
+    worldRevision: bigint('world_revision', { mode: 'bigint' }).notNull(),
+    tick: bigint('tick', { mode: 'bigint' }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'world_sim_applied_facts_application_chain_fk',
+      columns: [table.worldId, table.applicationId],
+      foreignColumns: [
+        worldSimulationApplications.worldId,
+        worldSimulationApplications.applicationId,
+      ],
+    }).onDelete('restrict'),
+    uniqueIndex('world_simulation_applied_fact_index_uidx').on(
+      table.applicationId,
+      table.factIndex,
+    ),
+    index('world_simulation_applied_fact_kind_idx').on(
+      table.worldId,
+      table.kind,
+      table.worldRevision,
+    ),
+    index('world_simulation_applied_fact_revision_idx').on(
+      table.worldId,
+      table.worldRevision,
+    ),
+    check(
+      'world_simulation_applied_fact_kind_valid',
+      sql`${table.kind} IN ('stock.grown', 'stock.transferred', 'population.transitioned', 'cache.created', 'cache.claimed', 'relation.updated', 'doctrine.revised', 'schedule.created')`,
+    ),
+    check(
+      'world_simulation_applied_fact_json_valid',
+      sql`CASE WHEN jsonb_typeof(${table.fact}) = 'object' THEN (${table.fact}->>'kind') = ${table.kind} ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_applied_fact_index_valid',
+      sql`(${table.factIndex} BETWEEN 0 AND 255 AND ${table.worldRevision} >= 0 AND ${table.tick} >= 0) IS TRUE`,
+    ),
+  ],
+);
+
+export const worldSimulationSchedules = pgTable(
+  'wanjiedaoyou_world_simulation_schedules',
+  {
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    scheduleId: text('schedule_id').notNull(),
+    dueTick: bigint('due_tick', { mode: 'bigint' }).notNull(),
+    actorKind: text('actor_kind')
+      .$type<'faction' | 'npc' | 'aggregate' | 'player' | 'world'>()
+      .notNull(),
+    actorId: text('actor_id').notNull(),
+    actorKey: text('actor_key').notNull(),
+    actor: jsonb('actor').$type<WorldActorRef>().notNull(),
+    intent: jsonb('intent').$type<WorldTransitionIntent>().notNull(),
+    status: text('status')
+      .$type<'pending' | 'claimed' | 'completed' | 'cancelled'>()
+      .notNull()
+      .default('pending'),
+    sourceApplicationId: uuid('source_application_id'),
+    sourceWorldRevision: bigint('source_world_revision', { mode: 'bigint' }),
+    claimedBy: text('claimed_by'),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
+    leaseUntil: timestamp('lease_until', { withTimezone: true }),
+    leaseToken: uuid('lease_token'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'world_sim_schedules_pk', columns: [table.worldId, table.scheduleId] }),
+    foreignKey({
+      name: 'world_sim_schedules_application_chain_fk',
+      columns: [table.worldId, table.sourceApplicationId],
+      foreignColumns: [
+        worldSimulationApplications.worldId,
+        worldSimulationApplications.applicationId,
+      ],
+    }).onDelete('restrict'),
+    index('world_simulation_schedule_due_idx')
+      .on(table.worldId, table.dueTick)
+      .where(sql`${table.status} IN ('pending', 'claimed')`),
+    index('world_simulation_schedule_lease_idx')
+      .on(table.worldId, table.leaseUntil)
+      .where(sql`${table.status} = 'claimed'`),
+    check(
+      'world_simulation_schedule_id_valid',
+      sql`${table.scheduleId} ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$'`,
+    ),
+    check(
+      'world_simulation_schedule_tick_valid',
+      sql`(${table.dueTick} >= 0 AND (${table.sourceWorldRevision} IS NULL OR ${table.sourceWorldRevision} >= 0)) IS TRUE`,
+    ),
+    check(
+      'world_simulation_schedule_actor_valid',
+      sql`(${table.actorKind} IN ('faction', 'npc', 'aggregate', 'player', 'world') AND ${table.actorKey} = ${table.actorKind} || ':' || ${table.actorId} AND (${table.actor}->>'kind') = ${table.actorKind} AND (${table.actor}->>'id') = ${table.actorId} AND jsonb_typeof(${table.actor}) = 'object') IS TRUE`,
+    ),
+    check(
+      'world_simulation_schedule_intent_valid',
+      sql`(jsonb_typeof(${table.intent}) = 'object' AND char_length(${table.intent}->>'summary') BETWEEN 1 AND 500 AND char_length(${table.intent}->>'rationale') BETWEEN 1 AND 2000 AND jsonb_typeof(${table.intent}->'knowledgeRefs') = 'array' AND NOT jsonb_path_exists(${table.intent}->'knowledgeRefs', '$[*] ? (@.type() != "object" || !exists(@.source) || !exists(@.refId))')) IS TRUE`,
+    ),
+    check(
+      'world_simulation_schedule_status_valid',
+      sql`${table.status} IN ('pending', 'claimed', 'completed', 'cancelled')`,
+    ),
+    check(
+      'world_simulation_schedule_claim_valid',
+      sql`((${table.status} = 'pending' AND ${table.claimedBy} IS NULL AND ${table.claimedAt} IS NULL AND ${table.leaseUntil} IS NULL AND ${table.leaseToken} IS NULL AND ${table.completedAt} IS NULL) OR (${table.status} = 'claimed' AND ${table.claimedBy} IS NOT NULL AND ${table.claimedAt} IS NOT NULL AND ${table.leaseUntil} IS NOT NULL AND ${table.leaseToken} IS NOT NULL AND ${table.completedAt} IS NULL) OR (${table.status} = 'completed' AND ${table.claimedBy} IS NULL AND ${table.claimedAt} IS NULL AND ${table.leaseUntil} IS NULL AND ${table.leaseToken} IS NULL AND ${table.completedAt} IS NOT NULL) OR (${table.status} = 'cancelled' AND ${table.claimedBy} IS NULL AND ${table.claimedAt} IS NULL AND ${table.leaseUntil} IS NULL AND ${table.leaseToken} IS NULL AND ${table.completedAt} IS NULL)) IS TRUE`,
+    ),
+  ],
+);

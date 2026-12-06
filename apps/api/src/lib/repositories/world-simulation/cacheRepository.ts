@@ -1,0 +1,214 @@
+import {
+  WorldActorRefSchema,
+  WorldCacheV1Schema,
+  canonicalizeWorldSimulationJson,
+  type WorldActorRef,
+  type WorldCacheV1,
+} from '@daoyou/game-domain/world-simulation';
+import type {
+  DbExecutor,
+  DbTransaction,
+} from '@server/lib/drizzle/db.js';
+import { worldSimulationCaches } from '@server/lib/drizzle/schema.js';
+import { and, eq, sql } from 'drizzle-orm';
+import {
+  worldActorKeyOf,
+  worldLocationKeyOf,
+  worldRevisionFromDb,
+  worldRevisionToDb,
+} from './codec.js';
+import {
+  WorldSimulationConflictError,
+  WorldSimulationNotFoundError,
+} from './errors.js';
+
+type CacheRow = typeof worldSimulationCaches.$inferSelect;
+
+function toCache(row: CacheRow): WorldCacheV1 {
+  return WorldCacheV1Schema.parse({
+    version: 1,
+    worldId: row.worldId,
+    cacheId: row.cacheId,
+    location: row.location,
+    sourceActor: row.sourceActor,
+    items: row.items,
+    status: row.status,
+    ...(row.claimedBy ? { claimedBy: row.claimedBy } : {}),
+    revision: worldRevisionFromDb(row.revision),
+  });
+}
+
+function cachePredicate(worldId: string, cacheId: string) {
+  return and(
+    eq(worldSimulationCaches.worldId, worldId),
+    eq(worldSimulationCaches.cacheId, cacheId),
+  );
+}
+
+export async function getCache(
+  executor: DbExecutor,
+  worldId: string,
+  cacheId: string,
+): Promise<WorldCacheV1 | null> {
+  const [row] = await executor
+    .select()
+    .from(worldSimulationCaches)
+    .where(cachePredicate(worldId, cacheId))
+    .limit(1);
+  return row ? toCache(row) : null;
+}
+
+export async function lockCache(
+  tx: DbTransaction,
+  worldId: string,
+  cacheId: string,
+): Promise<WorldCacheV1> {
+  const [row] = await tx
+    .select()
+    .from(worldSimulationCaches)
+    .where(cachePredicate(worldId, cacheId))
+    .for('update')
+    .limit(1);
+  if (!row) {
+    throw new WorldSimulationNotFoundError(
+      'cache',
+      `${worldId}/${cacheId}`,
+    );
+  }
+  return toCache(row);
+}
+
+/**
+ * Cache creation is idempotent by cacheId. An existing cache may already be
+ * claimed or decayed; that is still the same cache, not a second generation.
+ */
+export async function insertCacheIfAbsent(
+  executor: DbExecutor,
+  cache: WorldCacheV1,
+  createdWorldRevision: number,
+): Promise<{ created: boolean; cache: WorldCacheV1 }> {
+  const parsed = WorldCacheV1Schema.parse(cache);
+  if (parsed.status !== 'available') {
+    throw new Error('New caches must start in the available state');
+  }
+  const sourceActorKey = worldActorKeyOf(parsed.sourceActor);
+  const locationKey = worldLocationKeyOf(parsed.location);
+  const [inserted] = await executor
+    .insert(worldSimulationCaches)
+    .values({
+      worldId: parsed.worldId,
+      cacheId: parsed.cacheId,
+      locationKey,
+      location: parsed.location,
+      sourceActorKey,
+      sourceActor: parsed.sourceActor,
+      items: parsed.items,
+      status: parsed.status,
+      claimedByKey: parsed.claimedBy
+        ? worldActorKeyOf(parsed.claimedBy)
+        : null,
+      claimedBy: parsed.claimedBy ?? null,
+      revision: worldRevisionToDb(parsed.revision),
+      createdWorldRevision: worldRevisionToDb(createdWorldRevision),
+      modelVersion: parsed.version,
+      claimedAt: null,
+    })
+    .onConflictDoNothing({
+      target: [worldSimulationCaches.worldId, worldSimulationCaches.cacheId],
+    })
+    .returning();
+  if (inserted) return { created: true, cache: toCache(inserted) };
+
+  const existing = await getCache(executor, parsed.worldId, parsed.cacheId);
+  if (!existing) {
+    throw new Error('Cache insert was ignored without an existing row');
+  }
+  if (
+    worldActorKeyOf(existing.sourceActor) !== sourceActorKey ||
+    worldLocationKeyOf(existing.location) !== locationKey ||
+    canonicalizeWorldSimulationJson(existing.items) !==
+      canonicalizeWorldSimulationJson(parsed.items)
+  ) {
+    throw new WorldSimulationConflictError(
+      'cache',
+      `${parsed.worldId}/${parsed.cacheId}`,
+      'stored cache identity differs from the requested cache',
+    );
+  }
+  return { created: false, cache: existing };
+}
+
+/** CAS claim; only one available cache at the expected revision can win. */
+export async function claimCacheCas(
+  tx: DbTransaction,
+  input: {
+    worldId: string;
+    cacheId: string;
+    expectedRevision: number;
+    claimant: WorldActorRef;
+    claimedAt?: Date;
+  },
+): Promise<WorldCacheV1 | null> {
+  const claimant = WorldActorRefSchema.parse(input.claimant);
+  if (claimant.kind === 'world') {
+    throw new Error('A cache claimant must be a concrete actor');
+  }
+  const claimedAt = input.claimedAt ?? new Date();
+  const [row] = await tx
+    .update(worldSimulationCaches)
+    .set({
+      status: 'claimed',
+      claimedByKey: worldActorKeyOf(claimant),
+      claimedBy: claimant,
+      claimedAt,
+      revision: sql`${worldSimulationCaches.revision} + 1`,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        cachePredicate(input.worldId, input.cacheId),
+        eq(worldSimulationCaches.status, 'available'),
+        eq(
+          worldSimulationCaches.revision,
+          worldRevisionToDb(input.expectedRevision),
+        ),
+      ),
+    )
+    .returning();
+  return row ? toCache(row) : null;
+}
+
+/** CAS decay; claimed caches keep their claim and cannot decay. */
+export async function decayCacheCas(
+  tx: DbTransaction,
+  input: {
+    worldId: string;
+    cacheId: string;
+    expectedRevision: number;
+    decayedAt?: Date;
+  },
+): Promise<WorldCacheV1 | null> {
+  const [row] = await tx
+    .update(worldSimulationCaches)
+    .set({
+      status: 'decayed',
+      claimedByKey: null,
+      claimedBy: null,
+      claimedAt: null,
+      decayedAt: input.decayedAt ?? new Date(),
+      revision: sql`${worldSimulationCaches.revision} + 1`,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        cachePredicate(input.worldId, input.cacheId),
+        eq(worldSimulationCaches.status, 'available'),
+        eq(
+          worldSimulationCaches.revision,
+          worldRevisionToDb(input.expectedRevision),
+        ),
+      ),
+    )
+    .returning();
+  return row ? toCache(row) : null;
+}
