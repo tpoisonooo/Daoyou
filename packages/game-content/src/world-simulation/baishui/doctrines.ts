@@ -112,7 +112,7 @@ export const WANQIAO_DOCTRINE: WorldDoctrineSeedV1 =
         [SOURCE_REFS.facilitySectArray, SOURCE_REFS.sectWanqiao],
       ),
       approachingPressure: provisional(
-        '药铺库存偏低、常青失踪导致供货不稳；黄枫谷巡山在柳坡加强；万窍山自己的订单已拖两日；若公开介入，可能被镇民视为“山里人抢药”。',
+        `药铺库存偏低、常青失踪导致供货不稳；黄枫谷巡山在柳坡加强；万窍山自己的订单已拖 ${NUMBERS.pharmacy.orderPolicy.overdueTicks} 日；若公开介入，可能被镇民视为“山里人抢药”。`,
         [
           SOURCE_REFS.npcPharmacyKeeper,
           SOURCE_REFS.placeFoothillPavilion,
@@ -605,7 +605,7 @@ export const BAISHUI_TOWN_POPULACE_DOCTRINE: WorldDoctrineSeedV1 =
         ledger: 'location-stock',
         resourceId: 'herb.baijie-root',
         location: WORLD_LOCATION_REFS.baishuiTown,
-        ledgerNote: '18/60；镇民最直接的可观察资源。',
+        ledgerNote: `${NUMBERS.herb.stocks.pharmacy.amount}/${NUMBERS.herb.stocks.pharmacy.capacity}；镇民最直接的可观察资源。`,
         provenance: 'provisional',
         sourceRefs: [
           SOURCE_REFS.npcPharmacyKeeper,
@@ -618,7 +618,7 @@ export const BAISHUI_TOWN_POPULACE_DOCTRINE: WorldDoctrineSeedV1 =
         ledger: 'population-cohort',
         resourceId: 'population.residents',
         location: WORLD_LOCATION_REFS.baishuiTown,
-        ledgerNote: '220/260；只记一个 cohort，角色构成是描述性分项。',
+        ledgerNote: `${NUMBERS.populationPolicy.initialSize}/${NUMBERS.populationPolicy.capacity}；只记一个 cohort，角色构成是描述性分项。`,
         provenance: 'provisional',
         sourceRefs: [SOURCE_REFS.placeBaishuiTown],
       },
@@ -1156,7 +1156,9 @@ export const CHANGQI_DOCTRINE: WorldDoctrineSeedV1 =
     allowedChanges: [
       proposed('在演示事件中从 active 变为 dead，且不再复活。'),
       proposed('生成一次遗藏并记录来源、地点、物品与 revision。'),
-      proposed('人口 cohort 死亡 +1，采药人分项 8→7。'),
+      proposed(
+        `人口 cohort 死亡 +${NUMBERS.populationPolicy.deaths.amount}，采药人分项 ${NUMBERS.populationPolicy.roleCounts.gatherers}→${NUMBERS.populationPolicy.roleCounts.gatherers + NUMBERS.populationPolicy.gathererTerminalRoleDelta}。`,
+      ),
       proposed('安排寻找、巡逻与衰败日程。'),
       proposed('依据真实证据修订镇民、黄枫谷或万窍山的法则。'),
     ],

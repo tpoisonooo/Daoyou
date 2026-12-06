@@ -71,6 +71,29 @@ export const BAISHUI_PROVISIONAL_PROFILE: WorldBaishuiProvisionalProfileV1 =
       births: { amount: '1', everyTicks: 60 },
       deaths: { amount: '1', everyTicks: 45 },
       migrationCheckEveryTicks: 7,
+      migrationPolicy: {
+        version: 1,
+        checkEveryTicks: 7,
+        admission: {
+          populationDeltaMin: 1,
+          populationDeltaMax: 3,
+          minTurnoverDaysAtLeast: 6,
+          maxDeficitPerTick: '0',
+          minimumTrustScore: 100000,
+        },
+        departure: {
+          populationDeltaMin: -2,
+          populationDeltaMax: -1,
+          maxDeficitDaysAtOrBelow: 7,
+          turnoverDaysBelow: 2,
+          minimumFearScore: 400000,
+        },
+        lowPopulation: {
+          belowCapacityPercent: 70,
+          populationDeltaMin: -2,
+          populationDeltaMax: -1,
+        },
+      },
       zeroStockCrisisTicks: 3,
       crisisDepartures: '3',
       crisisDeaths: '1',
@@ -78,6 +101,7 @@ export const BAISHUI_PROVISIONAL_PROFILE: WorldBaishuiProvisionalProfileV1 =
       gathererReplacement: {
         afterTicks: 7,
         minimumPopulation: '200',
+        minimumTrustScore: 100000,
         supplyPerTick: '1',
       },
     },

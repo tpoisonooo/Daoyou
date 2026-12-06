@@ -1,4 +1,5 @@
 import {
+  WORLD_RELATION_SCORE_MAX,
   WorldAggregateActorRefSchema,
   WorldAmountSchema,
   WorldAreaLocationRefSchema,
@@ -429,12 +430,68 @@ export const WorldSimulationFlowV1Schema = z.strictObject({
   sliceUse: WorldSeedStatementV1Schema,
 });
 
+export const WorldProvisionalMigrationPolicyV1Schema = z
+  .strictObject({
+    version: z.literal(1),
+    checkEveryTicks: z.number().int().min(1).max(365),
+    admission: z.strictObject({
+      populationDeltaMin: z.number().int().min(1).max(100),
+      populationDeltaMax: z.number().int().min(1).max(100),
+      minTurnoverDaysAtLeast: z.number().int().min(0).max(3650),
+      maxDeficitPerTick: z.literal('0'),
+      minimumTrustScore: z.number().int().min(0).max(WORLD_RELATION_SCORE_MAX),
+    }),
+    departure: z.strictObject({
+      populationDeltaMin: z.number().int().min(-100).max(-1),
+      populationDeltaMax: z.number().int().min(-100).max(-1),
+      maxDeficitDaysAtOrBelow: z.number().int().min(0).max(365),
+      turnoverDaysBelow: z.number().int().min(0).max(3650),
+      minimumFearScore: z.number().int().min(0).max(WORLD_RELATION_SCORE_MAX),
+    }),
+    lowPopulation: z.strictObject({
+      belowCapacityPercent: z.number().int().min(1).max(100),
+      populationDeltaMin: z.number().int().min(-100).max(-1),
+      populationDeltaMax: z.number().int().min(-100).max(-1),
+    }),
+  })
+  .superRefine((policy, ctx) => {
+    if (
+      policy.admission.populationDeltaMin > policy.admission.populationDeltaMax
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Admission delta range is inverted',
+        path: ['admission', 'populationDeltaMin'],
+      });
+    }
+    if (
+      policy.departure.populationDeltaMin > policy.departure.populationDeltaMax
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Departure delta range is inverted',
+        path: ['departure', 'populationDeltaMin'],
+      });
+    }
+    if (
+      policy.lowPopulation.populationDeltaMin >
+      policy.lowPopulation.populationDeltaMax
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Low-population departure range is inverted',
+        path: ['lowPopulation', 'populationDeltaMin'],
+      });
+    }
+  });
+
 export const WorldPopulationDynamicsV1Schema = z.strictObject({
   version: z.literal(1),
   cohort: WorldPopulationCohortRefSchema,
   baselineBirthEveryTicks: z.number().int().min(1).max(3650),
   baselineDeathEveryTicks: z.number().int().min(1).max(3650),
   migrationCheckEveryTicks: z.number().int().min(1).max(365),
+  migrationPolicy: WorldProvisionalMigrationPolicyV1Schema,
   zeroStockCrisisTicks: z.number().int().min(1).max(30),
   crisisDepartures: WorldMutationDeltaSchema,
   crisisDeaths: WorldMutationDeltaSchema,
@@ -447,6 +504,7 @@ export const WorldPopulationDynamicsV1Schema = z.strictObject({
   gathererReplacement: z.strictObject({
     afterTicks: z.number().int().min(1).max(365),
     minimumPopulation: WorldAmountSchema,
+    minimumTrustScore: z.number().int().min(0).max(WORLD_RELATION_SCORE_MAX),
     supplyPerTick: WorldMutationAmountSchema,
   }),
 });
@@ -587,6 +645,7 @@ export const WorldProvisionalPopulationPolicyV1Schema = z.strictObject({
   births: WorldProvisionalRateV1Schema,
   deaths: WorldProvisionalRateV1Schema,
   migrationCheckEveryTicks: z.number().int().min(1).max(365),
+  migrationPolicy: WorldProvisionalMigrationPolicyV1Schema,
   zeroStockCrisisTicks: z.number().int().min(1).max(30),
   crisisDepartures: WorldMutationDeltaSchema,
   crisisDeaths: WorldMutationDeltaSchema,
@@ -594,6 +653,7 @@ export const WorldProvisionalPopulationPolicyV1Schema = z.strictObject({
   gathererReplacement: z.strictObject({
     afterTicks: z.number().int().min(1).max(365),
     minimumPopulation: WorldAmountSchema,
+    minimumTrustScore: z.number().int().min(0).max(WORLD_RELATION_SCORE_MAX),
     supplyPerTick: WorldMutationAmountSchema,
   }),
 });
@@ -1197,6 +1257,9 @@ export type WorldProvisionalHarvestPolicyV1 = z.infer<
 >;
 export type WorldProvisionalHerbPolicyV1 = z.infer<
   typeof WorldProvisionalHerbPolicyV1Schema
+>;
+export type WorldProvisionalMigrationPolicyV1 = z.infer<
+  typeof WorldProvisionalMigrationPolicyV1Schema
 >;
 export type WorldProvisionalPopulationPolicyV1 = z.infer<
   typeof WorldProvisionalPopulationPolicyV1Schema

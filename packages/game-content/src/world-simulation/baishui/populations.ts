@@ -36,7 +36,9 @@ export const BAISHUI_POPULATION_DYNAMICS: WorldPopulationDynamicsV1 =
     cohort: BAISHUI_TOWN_POPULATION_COHORT.cohort,
     baselineBirthEveryTicks: NUMBERS.populationPolicy.births.everyTicks,
     baselineDeathEveryTicks: NUMBERS.populationPolicy.deaths.everyTicks,
-    migrationCheckEveryTicks: NUMBERS.populationPolicy.migrationCheckEveryTicks,
+    migrationCheckEveryTicks:
+      NUMBERS.populationPolicy.migrationPolicy.checkEveryTicks,
+    migrationPolicy: NUMBERS.populationPolicy.migrationPolicy,
     zeroStockCrisisTicks: NUMBERS.populationPolicy.zeroStockCrisisTicks,
     crisisDepartures: NUMBERS.populationPolicy.crisisDepartures,
     crisisDeaths: NUMBERS.populationPolicy.crisisDeaths,
@@ -50,6 +52,8 @@ export const BAISHUI_POPULATION_DYNAMICS: WorldPopulationDynamicsV1 =
       afterTicks: NUMBERS.populationPolicy.gathererReplacement.afterTicks,
       minimumPopulation:
         NUMBERS.populationPolicy.gathererReplacement.minimumPopulation,
+      minimumTrustScore:
+        NUMBERS.populationPolicy.gathererReplacement.minimumTrustScore,
       supplyPerTick: NUMBERS.populationPolicy.gathererReplacement.supplyPerTick,
     },
   });

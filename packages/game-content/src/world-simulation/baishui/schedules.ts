@@ -172,7 +172,7 @@ export const WORLD_SCHEDULE_SEEDS: readonly WorldScheduleSeedV1[] = [
     repeatEveryTicks: NUMBERS.schedulePolicy.populationCheck.everyTicks,
     location: WORLD_LOCATION_REFS.baishuiTown,
     intent: {
-      summary: `每 ${NUMBERS.schedulePolicy.populationCheck.everyTicks} 日检查药铺周转/缺口、镇民信任与恐惧，决定迁入、迁出、补采药人或找新靠山。`,
+      summary: `每 ${NUMBERS.populationPolicy.migrationPolicy.checkEveryTicks} 日检查：周转 ≥${NUMBERS.populationPolicy.migrationPolicy.admission.minTurnoverDaysAtLeast} 日且无缺口、信任 ≥${NUMBERS.populationPolicy.migrationPolicy.admission.minimumTrustScore} 时迁入 +${NUMBERS.populationPolicy.migrationPolicy.admission.populationDeltaMin}..+${NUMBERS.populationPolicy.migrationPolicy.admission.populationDeltaMax}；缺口 ≤${NUMBERS.populationPolicy.migrationPolicy.departure.maxDeficitDaysAtOrBelow} 日或周转 <${NUMBERS.populationPolicy.migrationPolicy.departure.turnoverDaysBelow} 日、恐惧 ≥${NUMBERS.populationPolicy.migrationPolicy.departure.minimumFearScore} 时迁出 ${NUMBERS.populationPolicy.migrationPolicy.departure.populationDeltaMin}..${NUMBERS.populationPolicy.migrationPolicy.departure.populationDeltaMax}；人口低于容量 ${NUMBERS.populationPolicy.migrationPolicy.lowPopulation.belowCapacityPercent}% 也触发迁出。补采药人需人口 ≥${NUMBERS.populationPolicy.gathererReplacement.minimumPopulation}、信任 ≥${NUMBERS.populationPolicy.gathererReplacement.minimumTrustScore}，${NUMBERS.populationPolicy.gathererReplacement.afterTicks} 日后 +${NUMBERS.populationPolicy.gathererReplacement.supplyPerTick}。`,
       rationale:
         '人口变化必须由可见资源与关系触发，不能让聚合主体全知或凭空白涨落。',
       knowledgeRefs: [

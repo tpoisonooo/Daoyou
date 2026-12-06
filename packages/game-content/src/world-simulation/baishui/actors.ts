@@ -323,7 +323,7 @@ export const AHE_RELATION_POLICY: WorldNpcRelationPolicyV1 =
         [SOURCE_REFS.facilityPassengerBook],
       ),
       proposed(
-        '最多维持 6 段有意义的关系；超出后新交互按普通客人处理，不进入深层对话。',
+        `最多维持 ${NUMBERS.ahe.meaningfulRelationCapacity} 段有意义的关系；超出后新交互按普通客人处理，不进入深层对话。`,
       ),
     ],
   });

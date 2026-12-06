@@ -522,6 +522,36 @@ describe('白水水路 seed 版本、引用与哈希', () => {
         },
       },
       {
+        category: 'population-migration-cadence',
+        mutate: (payload) => {
+          payload.provisionalProfile.populationPolicy.migrationPolicy.checkEveryTicks = 8;
+        },
+      },
+      {
+        category: 'population-admission-policy',
+        mutate: (payload) => {
+          payload.provisionalProfile.populationPolicy.migrationPolicy.admission.populationDeltaMax = 4;
+        },
+      },
+      {
+        category: 'population-departure-policy',
+        mutate: (payload) => {
+          payload.provisionalProfile.populationPolicy.migrationPolicy.departure.maxDeficitDaysAtOrBelow = 8;
+        },
+      },
+      {
+        category: 'population-low-population-policy',
+        mutate: (payload) => {
+          payload.provisionalProfile.populationPolicy.migrationPolicy.lowPopulation.belowCapacityPercent = 60;
+        },
+      },
+      {
+        category: 'population-gatherer-trust-policy',
+        mutate: (payload) => {
+          payload.provisionalProfile.populationPolicy.gathererReplacement.minimumTrustScore = 200000;
+        },
+      },
+      {
         category: 'schedule-policy',
         mutate: (payload) => {
           payload.provisionalProfile.schedulePolicy.patrol.everyTicks = 3;
@@ -950,6 +980,50 @@ describe('聚合人口与角色分项', () => {
     }
   });
 
+  it('carries bounded migration admission, departure and low-population policy', () => {
+    const profile = BAISHUI_PROVISIONAL_PROFILE;
+    const migration = profile.populationPolicy.migrationPolicy;
+    expect(migration).toEqual({
+      version: 1,
+      checkEveryTicks: 7,
+      admission: {
+        populationDeltaMin: 1,
+        populationDeltaMax: 3,
+        minTurnoverDaysAtLeast: 6,
+        maxDeficitPerTick: '0',
+        minimumTrustScore: 100000,
+      },
+      departure: {
+        populationDeltaMin: -2,
+        populationDeltaMax: -1,
+        maxDeficitDaysAtOrBelow: 7,
+        turnoverDaysBelow: 2,
+        minimumFearScore: 400000,
+      },
+      lowPopulation: {
+        belowCapacityPercent: 70,
+        populationDeltaMin: -2,
+        populationDeltaMax: -1,
+      },
+    });
+    expect(profile.populationPolicy.migrationCheckEveryTicks).toBe(
+      migration.checkEveryTicks,
+    );
+    expect(BAISHUI_POPULATION_DYNAMICS.migrationCheckEveryTicks).toBe(
+      migration.checkEveryTicks,
+    );
+    expect(BAISHUI_POPULATION_DYNAMICS.migrationPolicy).toEqual(migration);
+    expect(
+      BAISHUI_POPULATION_DYNAMICS.gathererReplacement.minimumTrustScore,
+    ).toBe(profile.populationPolicy.gathererReplacement.minimumTrustScore);
+    expect(migration.admission.populationDeltaMin).toBeGreaterThan(0);
+    expect(migration.departure.populationDeltaMax).toBeLessThan(0);
+    expect(migration.lowPopulation.populationDeltaMax).toBeLessThan(0);
+    expect(migration.admission.minTurnoverDaysAtLeast).toBeGreaterThan(
+      migration.departure.turnoverDaysBelow,
+    );
+  });
+
   it('keeps role knowledge keyed to the descriptive composition', () => {
     const populace = WORLD_FACTION_SEEDS.find(
       (seed) => seed.seedKind === 'aggregate',
@@ -1049,6 +1123,83 @@ describe('三个势力／主体种子与七项生存法则', () => {
       ['ahe', 'doctrine.ahe.ferry'],
       ['changqi', 'doctrine.changqi.debt'],
     ]);
+  });
+
+  it('projects remaining operative doctrine, relation and schedule prose from the profile', () => {
+    const profile = BAISHUI_PROVISIONAL_PROFILE;
+    const ahe = WORLD_NPC_SEEDS.find((seed) => seed.identity.npcId === 'ahe')!;
+    expect(ahe.relationPolicy).toBeDefined();
+    const relationLimit = ahe.relationPolicy!.antiFarmingRules.find((rule) =>
+      rule.text.includes('最多维持'),
+    )!;
+    expect(relationLimit.text).toContain(
+      String(profile.ahe.meaningfulRelationCapacity),
+    );
+
+    const wanqiao = WORLD_SUBJECT_DOCTRINES.find(
+      (doctrine) => doctrine.actor.id === 'wanqiao',
+    )!;
+    expect(wanqiao.sevenSeeds.approachingPressure.text).toContain(
+      String(profile.pharmacy.orderPolicy.overdueTicks),
+    );
+
+    const town = WORLD_SUBJECT_DOCTRINES.find(
+      (doctrine) => doctrine.actor.id === 'baishui-town-populace',
+    )!;
+    const stockAsset = town.assets.find(
+      (asset) => asset.assetId === 'asset.baishui-town.pharmacy-stock',
+    )!;
+    expect(stockAsset.ledgerNote).toContain(
+      `${profile.herb.stocks.pharmacy.amount}/${profile.herb.stocks.pharmacy.capacity}`,
+    );
+    const populationAsset = town.assets.find(
+      (asset) => asset.assetId === 'asset.baishui-town.population',
+    )!;
+    expect(populationAsset.ledgerNote).toContain(
+      `${profile.populationPolicy.initialSize}/${profile.populationPolicy.capacity}`,
+    );
+
+    const changqi = WORLD_SUBJECT_DOCTRINES.find(
+      (doctrine) => doctrine.actor.id === 'changqi',
+    )!;
+    const allowed = changqi.allowedChanges.find((change) =>
+      change.text.includes('人口 cohort 死亡'),
+    )!;
+    expect(allowed.text).toContain(
+      `+${profile.populationPolicy.deaths.amount}`,
+    );
+    expect(allowed.text).toContain(
+      `${profile.populationPolicy.roleCounts.gatherers}→${
+        profile.populationPolicy.roleCounts.gatherers +
+        profile.populationPolicy.gathererTerminalRoleDelta
+      }`,
+    );
+
+    const populationSchedule = WORLD_SCHEDULE_SEEDS.find(
+      (schedule) =>
+        schedule.scheduleId === 'schedule.baishui-town.population-check',
+    )!;
+    const migration = profile.populationPolicy.migrationPolicy;
+    const summary = populationSchedule.intent.summary;
+    for (const expected of [
+      String(migration.checkEveryTicks),
+      String(migration.admission.minTurnoverDaysAtLeast),
+      String(migration.admission.minimumTrustScore),
+      `+${migration.admission.populationDeltaMin}`,
+      `+${migration.admission.populationDeltaMax}`,
+      String(migration.departure.maxDeficitDaysAtOrBelow),
+      String(migration.departure.turnoverDaysBelow),
+      String(migration.departure.minimumFearScore),
+      `${migration.departure.populationDeltaMin}`,
+      `${migration.departure.populationDeltaMax}`,
+      String(migration.lowPopulation.belowCapacityPercent),
+      profile.populationPolicy.gathererReplacement.minimumPopulation,
+      String(profile.populationPolicy.gathererReplacement.minimumTrustScore),
+      String(profile.populationPolicy.gathererReplacement.afterTicks),
+      `+${profile.populationPolicy.gathererReplacement.supplyPerTick}`,
+    ]) {
+      expect(summary, expected).toContain(expected);
+    }
   });
 
   it('keeps every asset ledger reference resolvable and avoids population-as-stock', () => {
