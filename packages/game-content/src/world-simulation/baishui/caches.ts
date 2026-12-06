@@ -1,4 +1,8 @@
 import {
+  formatWorldAmount,
+  parseWorldAmount,
+} from '@daoyou/game-domain/world-simulation';
+import {
   BAISHUI_CACHE_IDS,
   BAISHUI_ITEM_IDS,
   BAISHUI_RESOURCE_IDS,
@@ -8,7 +12,7 @@ import {
   WORLD_SIMULATION_WORLD_ID,
 } from './ids.js';
 import { BAISHUI_TOWN_POPULATION_COHORT } from './populations.js';
-import { BAISHUI_PROVISIONAL_NUMBERS as NUMBERS } from './provisional.js';
+import { BAISHUI_PROVISIONAL_PROFILE as NUMBERS } from './provisional.js';
 import { SOURCE_REFS, WORLD_ACTOR_REFS, WORLD_LOCATION_REFS } from './refs.js';
 import {
   WorldCacheTemplateV1Schema,
@@ -18,6 +22,31 @@ import {
 } from './schemas.js';
 
 const foothillPavilion = WORLD_LOCATION_REFS.foothillPavilion;
+const FOOTHILL_STOCK_AFTER_TERMINAL = formatWorldAmount(
+  parseWorldAmount(NUMBERS.herb.stocks.foothill.amount) -
+    parseWorldAmount(NUMBERS.changqi.dailyHarvest),
+);
+const TOWN_POPULATION_AFTER_TERMINAL = formatWorldAmount(
+  parseWorldAmount(NUMBERS.populationPolicy.initialSize) -
+    parseWorldAmount(NUMBERS.populationPolicy.deaths.amount),
+);
+
+const TERMINAL_TICK = NUMBERS.changqi.terminalTick;
+const PATROL_AND_SEARCH_TICK = TERMINAL_TICK + 1;
+const CACHE_DECAY_TICK = TERMINAL_TICK + NUMBERS.cachePolicy.decayAfterTicks;
+
+const CACHE_CLAIM_ORDER = NUMBERS.cachePolicy.claimOrder.map((claimant) => {
+  if (claimant === 'player-when-present') {
+    return { kind: 'player-when-present' as const };
+  }
+  const actor =
+    claimant === 'baishui-town-populace'
+      ? WORLD_ACTOR_REFS.townPopulace
+      : claimant === 'huangfeng'
+        ? WORLD_ACTOR_REFS.huangfeng
+        : WORLD_ACTOR_REFS.wanqiao;
+  return { kind: 'actor' as const, actor };
+});
 
 export const CHANGQI_CACHE_TEMPLATE: WorldCacheTemplateV1 =
   WorldCacheTemplateV1Schema.parse({
@@ -28,27 +57,22 @@ export const CHANGQI_CACHE_TEMPLATE: WorldCacheTemplateV1 =
     items: [
       {
         itemId: BAISHUI_ITEM_IDS.herb,
-        quantity: NUMBERS.changqi.cacheHerbQuantity,
+        quantity: NUMBERS.cachePolicy.herbQuantity,
       },
       {
         itemId: BAISHUI_ITEM_IDS.pharmacyTally,
-        quantity: NUMBERS.changqi.cacheTallyQuantity,
+        quantity: NUMBERS.cachePolicy.tallyQuantity,
       },
       {
         itemId: BAISHUI_ITEM_IDS.gathererKnife,
-        quantity: NUMBERS.changqi.cacheKnifeQuantity,
+        quantity: NUMBERS.cachePolicy.knifeQuantity,
       },
     ],
     visibility: 'hidden',
-    decayAfterTicks: NUMBERS.changqi.decayAfterTicks,
-    claimOrder: [
-      { kind: 'player-when-present' },
-      { kind: 'actor', actor: WORLD_ACTOR_REFS.townPopulace },
-      { kind: 'actor', actor: WORLD_ACTOR_REFS.huangfeng },
-      { kind: 'actor', actor: WORLD_ACTOR_REFS.wanqiao },
-    ],
-    aheNeverClaims: true,
-    backpackRequired: true,
+    decayAfterTicks: NUMBERS.cachePolicy.decayAfterTicks,
+    claimOrder: CACHE_CLAIM_ORDER,
+    aheNeverClaims: NUMBERS.cachePolicy.aheNeverClaims,
+    backpackRequired: NUMBERS.cachePolicy.backpackRequired,
     sourceRefs: [
       SOURCE_REFS.placeFoothillPavilion,
       SOURCE_REFS.npcPharmacyKeeper,
@@ -86,7 +110,7 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
       stock: terminalHarvestStock,
       amount: NUMBERS.changqi.dailyHarvest,
       reason: 'harvest',
-      expectedAmountAfter: '15',
+      expectedAmountAfter: FOOTHILL_STOCK_AFTER_TERMINAL,
     },
     expectedNpcStatus: 'dead',
     terminalFactDraft: {
@@ -111,7 +135,7 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
       deaths: '1',
       arrivals: '0',
       departures: '0',
-      sizeAfter: NUMBERS.changqi.townPopulationAfterDeath,
+      sizeAfter: TOWN_POPULATION_AFTER_TERMINAL,
     },
     expectedFacts: [
       {
@@ -139,7 +163,7 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
         deaths: '1',
         arrivals: '0',
         departures: '0',
-        sizeAfter: NUMBERS.changqi.townPopulationAfterDeath,
+        sizeAfter: TOWN_POPULATION_AFTER_TERMINAL,
       },
     ],
     deterministic: true,
@@ -147,7 +171,7 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
     storyGuardRef: BAISHUI_STORY_GUARD_ID,
     timeline: [
       {
-        atTick: 0,
+        atTick: TERMINAL_TICK,
         summary: {
           text: '天亮时常青搭镇渡到白水渡，沿本岸上行到柳坡；镇渡船工与在接引亭卸药的阿禾可能看见他。',
           provenance: 'provisional',
@@ -161,9 +185,9 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
         },
       },
       {
-        atTick: 0,
+        atTick: TERMINAL_TICK,
         summary: {
-          text: '上午他在柳坡采了 3 份白节根；巡山号从山道方向传来。',
+          text: `上午他在柳坡采了 ${NUMBERS.changqi.dailyHarvest} 份白节根；巡山号从山道方向传来。`,
           provenance: 'provisional',
           sourceRefs: [SOURCE_REFS.placeFoothillPavilion],
         },
@@ -175,7 +199,7 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
         },
       },
       {
-        atTick: 0,
+        atTick: TERMINAL_TICK,
         summary: {
           text: '他躲进湿滑的柳根坡，脚滑，头撞石或落浅水，死亡；无人直接目击（除非玩家在场）。',
           provenance: 'provisional',
@@ -192,7 +216,7 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
         },
       },
       {
-        atTick: 0,
+        atTick: TERMINAL_TICK,
         summary: {
           text: '午后药铺等他送货未到；掌柜问镇渡与阿禾，镇里开始议论。',
           provenance: 'provisional',
@@ -206,7 +230,7 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
         },
       },
       {
-        atTick: 1,
+        atTick: PATROL_AND_SEARCH_TICK,
         summary: {
           text: '黄枫谷巡山按例经过柳坡；若遗藏未被认领，可能发现。',
           provenance: 'provisional',
@@ -223,7 +247,7 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
         },
       },
       {
-        atTick: 1,
+        atTick: PATROL_AND_SEARCH_TICK,
         summary: {
           text: '镇里派人沿柳坡寻找；若玩家未认领，伙计或船工可能发现遗藏与尸体。',
           provenance: 'provisional',
@@ -237,9 +261,9 @@ export const CHANGQI_TERMINAL_DEMO: WorldTerminalDemoV1 =
         },
       },
       {
-        atTick: 5,
+        atTick: CACHE_DECAY_TICK,
         summary: {
-          text: '死亡后第 5 日仍无人认领，遗藏衰败：白节根腐烂或被动物拖走，木牌与短刀散失。',
+          text: `死亡后第 ${NUMBERS.cachePolicy.decayAfterTicks} 日仍无人认领，遗藏衰败：白节根腐烂或被动物拖走，木牌与短刀散失。`,
           provenance: 'provisional',
           sourceRefs: [SOURCE_REFS.placeFoothillPavilion],
         },

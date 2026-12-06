@@ -10,7 +10,7 @@ import {
   WORLD_SIMULATION_INITIAL_TICK,
   WORLD_SIMULATION_WORLD_ID,
 } from './ids.js';
-import { BAISHUI_PROVISIONAL_NUMBERS as NUMBERS } from './provisional.js';
+import { BAISHUI_PROVISIONAL_PROFILE as NUMBERS } from './provisional.js';
 import { SOURCE_REFS, WORLD_ACTOR_REFS, WORLD_LOCATION_REFS } from './refs.js';
 import {
   WorldLocationSeedV1Schema,
@@ -20,6 +20,22 @@ import {
 } from './schemas.js';
 
 const foothillPavilion = WORLD_LOCATION_REFS.foothillPavilion;
+function formatAverageDays(rate: {
+  numerator: string;
+  denominator: number;
+}): number {
+  return Math.floor(Number(rate.numerator) / rate.denominator);
+}
+
+function formatTurnoverDays(
+  amount: string,
+  rate: { numerator: string; denominator: number },
+): number {
+  return Math.floor(
+    (Number(amount) * rate.denominator) / Number(rate.numerator),
+  );
+}
+
 const baishuiFerry = WORLD_LOCATION_REFS.baishuiFerry;
 const baishuiTown = WORLD_LOCATION_REFS.baishuiTown;
 
@@ -91,8 +107,8 @@ export const WORLD_LOCATION_SEEDS: readonly WorldLocationSeedV1[] = [
     stocks: [
       herbStock(
         foothillPavilion,
-        NUMBERS.herb.foothillPatch.amount,
-        NUMBERS.herb.foothillPatch.capacity,
+        NUMBERS.herb.stocks.foothill.amount,
+        NUMBERS.herb.stocks.foothill.capacity,
       ),
     ],
     growth: {
@@ -164,7 +180,9 @@ export const WORLD_LOCATION_SEEDS: readonly WorldLocationSeedV1[] = [
       },
     ],
     initialObservations: [
-      provisional('柳坡白节根 18/40，春季再生 +2/日；被采过但还没见底。'),
+      provisional(
+        `柳坡白节根 ${NUMBERS.herb.stocks.foothill.amount}/${NUMBERS.herb.stocks.foothill.capacity}，春季再生 +${NUMBERS.herb.growth.spring.foothill}/日；被采过但还没见底。`,
+      ),
       source(
         '阿禾的船常靠在两棵柳树下，他在船上接空筐；第八章从接引亭向阿禾问船。',
         [
@@ -176,9 +194,11 @@ export const WORLD_LOCATION_SEEDS: readonly WorldLocationSeedV1[] = [
       proposed(
         '阿禾上午在渡埠卸药、接筐；船况良好；第八章剧情入口优先于任何环境交互。',
       ),
-      proposed('常青存活；早晨从镇渡过来，沿本岸上行到柳坡；午后应回渡埠。'),
+      proposed(
+        `常青存活；早晨从镇渡过来，沿本岸上行到柳坡；第 ${NUMBERS.changqi.terminalTick + 1} 日午后应回渡埠。`,
+      ),
       provisional(
-        '黄枫谷巡山每 2 日经过一次，下一次在第 2 日；巡逻路线与频率是提议。',
+        `黄枫谷巡山每 ${NUMBERS.schedulePolicy.patrol.everyTicks} 日经过一次，下一次在第 ${NUMBERS.schedulePolicy.patrol.foothillFirstDueTick + 1} 日；巡逻路线与频率是提议。`,
       ),
     ],
     failureModes: [
@@ -222,8 +242,8 @@ export const WORLD_LOCATION_SEEDS: readonly WorldLocationSeedV1[] = [
     stocks: [
       herbStock(
         baishuiFerry,
-        NUMBERS.herb.ferryReeds.amount,
-        NUMBERS.herb.ferryReeds.capacity,
+        NUMBERS.herb.stocks.ferry.amount,
+        NUMBERS.herb.stocks.ferry.capacity,
       ),
     ],
     growth: {
@@ -315,7 +335,7 @@ export const WORLD_LOCATION_SEEDS: readonly WorldLocationSeedV1[] = [
     ],
     initialObservations: [
       provisional(
-        '下游苇丛白节根 72/150，春季再生 +10/日；靠岸处被采得最狠，里侧还有。',
+        `下游苇丛白节根 ${NUMBERS.herb.stocks.ferry.amount}/${NUMBERS.herb.stocks.ferry.capacity}，春季再生 +${NUMBERS.herb.growth.spring.ferry}/日；靠岸处被采得最狠，里侧还有。`,
       ),
       source('卖饼人在木牌后烙饼；红帆货船与岸上伙计按剧情靠岸。', [
         SOURCE_REFS.npcCakeVendor,
@@ -330,7 +350,9 @@ export const WORLD_LOCATION_SEEDS: readonly WorldLocationSeedV1[] = [
       proposed(
         '常青从镇渡上岸后沿本岸上行，不进入旧泊位；他的路线与剧情旧泊位分开。',
       ),
-      provisional('黄枫谷巡山每 2 日经过渡口一次，与接引亭巡逻错开。'),
+      provisional(
+        `黄枫谷巡山每 ${NUMBERS.schedulePolicy.patrol.everyTicks} 日经过渡口一次，与接引亭巡逻错开。`,
+      ),
     ],
     failureModes: [
       proposed(
@@ -372,8 +394,8 @@ export const WORLD_LOCATION_SEEDS: readonly WorldLocationSeedV1[] = [
     stocks: [
       herbStock(
         baishuiTown,
-        NUMBERS.herb.townPharmacy.amount,
-        NUMBERS.herb.townPharmacy.capacity,
+        NUMBERS.herb.stocks.pharmacy.amount,
+        NUMBERS.herb.stocks.pharmacy.capacity,
       ),
     ],
     growth: {
@@ -465,10 +487,10 @@ export const WORLD_LOCATION_SEEDS: readonly WorldLocationSeedV1[] = [
     ],
     initialObservations: [
       provisional(
-        '药铺白节根 18/60；账面只够周转约两日，靠每日进货维持；常青断供时缺口约 11 日见底，巡山再收紧约 7 日。',
+        `药铺白节根 ${NUMBERS.herb.stocks.pharmacy.amount}/${NUMBERS.herb.stocks.pharmacy.capacity}；账面只够周转约 ${formatTurnoverDays(NUMBERS.herb.stocks.pharmacy.amount, NUMBERS.pharmacy.outflowAveragePerTick)} 日，靠每日进货维持；常青断供时缺口约 ${formatAverageDays(NUMBERS.pharmacy.deficitPolicy.afterChangqiTerminal.daysToZeroAtInitialStock)} 日见底，巡山再收紧约 ${formatAverageDays(NUMBERS.pharmacy.deficitPolicy.afterPatrolTightening.daysToZeroAtInitialStock)} 日。`,
       ),
       provisional(
-        '人口 220/260；常青是 8 名采药人之一；角色构成见聚合主体种子。',
+        `人口 ${NUMBERS.populationPolicy.initialSize}/${NUMBERS.populationPolicy.capacity}；常青是 ${NUMBERS.populationPolicy.roleCounts.gatherers} 名采药人之一；角色构成见聚合主体种子。`,
       ),
       source('药铺掌柜在镇中；镇渡从高挂泊船灯的石阶下去，天亮就有船。', [
         SOURCE_REFS.npcPharmacyKeeper,
@@ -477,7 +499,7 @@ export const WORLD_LOCATION_SEEDS: readonly WorldLocationSeedV1[] = [
       ]),
       proposed('镇民对巡山客气但不多说。'),
       proposed(
-        '常青应在第 1 日午后送一批白节根到药铺；他没出现是第一条可观察异常。',
+        `常青应在第 ${NUMBERS.changqi.terminalTick + 1} 日午后送一批白节根到药铺；他没出现是第一条可观察异常。`,
       ),
     ],
     failureModes: [

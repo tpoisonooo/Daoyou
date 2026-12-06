@@ -30,7 +30,7 @@ import {
 import {
   BAISHUI_HERB_GROWTH_PROFILE,
   BAISHUI_POPULATION_DYNAMICS,
-  BAISHUI_PROVISIONAL_NUMBERS,
+  BAISHUI_PROVISIONAL_PROFILE,
   BAISHUI_TOWN_POPULATION_COHORT,
   CHANGQI_CACHE_TEMPLATE,
   CHANGQI_TERMINAL_DEMO,
@@ -244,6 +244,50 @@ function sha256(value: string): string {
   return `sha256:${createHash('sha256').update(value).digest('hex')}`;
 }
 
+type Fraction = { numerator: string; denominator: number };
+
+function gcd(left: bigint, right: bigint): bigint {
+  let a = left < 0n ? -left : left;
+  let b = right < 0n ? -right : right;
+  while (b !== 0n) {
+    const next = a % b;
+    a = b;
+    b = next;
+  }
+  return a;
+}
+
+function fraction(numerator: bigint, denominator: bigint): Fraction {
+  const divisor = gcd(numerator, denominator);
+  return {
+    numerator: (numerator / divisor).toString(),
+    denominator: Number(denominator / divisor),
+  };
+}
+
+function addFractions(left: Fraction, right: Fraction): Fraction {
+  return fraction(
+    parseWorldAmount(left.numerator) * BigInt(right.denominator) +
+      parseWorldAmount(right.numerator) * BigInt(left.denominator),
+    BigInt(left.denominator) * BigInt(right.denominator),
+  );
+}
+
+function subtractFractions(left: Fraction, right: Fraction): Fraction {
+  return fraction(
+    parseWorldAmount(left.numerator) * BigInt(right.denominator) -
+      parseWorldAmount(right.numerator) * BigInt(left.denominator),
+    BigInt(left.denominator) * BigInt(right.denominator),
+  );
+}
+
+function divideAmountByFraction(amount: string, rate: Fraction): Fraction {
+  return fraction(
+    parseWorldAmount(amount) * BigInt(rate.denominator),
+    parseWorldAmount(rate.numerator),
+  );
+}
+
 function findStock(placeId: string) {
   const location = WORLD_LOCATION_SEEDS.find(
     (seed) => seed.location.placeId === placeId,
@@ -381,7 +425,10 @@ describe('白水水路 seed 版本、引用与哈希', () => {
     expect(getAllSectLandmarks()).toHaveLength(8);
   });
 
-  it('hashes the canonical seed payload and covers stock and doctrine changes', () => {
+  it('includes the validated provisional profile in the canonical payload', () => {
+    expect(WORLD_SIMULATION_SEED_PAYLOAD.provisionalProfile).toEqual(
+      BAISHUI_PROVISIONAL_PROFILE,
+    );
     expect(WORLD_SIMULATION_SEED_HASH_INPUT).toBe(
       canonicalizeWorldSimulationJson(WORLD_SIMULATION_SEED_PAYLOAD),
     );
@@ -391,18 +438,124 @@ describe('白水水路 seed 版本、引用与哈希', () => {
     expect(WORLD_SIMULATION_SEED_STATE.seedHash).toBe(
       WORLD_SIMULATION_SEED_HASH,
     );
+  });
 
-    const changedStock = structuredClone(WORLD_SIMULATION_SEED_PAYLOAD);
-    changedStock.locations[0].stocks[0].amount = '19';
-    expect(sha256(canonicalizeWorldSimulationJson(changedStock))).not.toBe(
-      WORLD_SIMULATION_SEED_HASH,
-    );
+  it('changes the canonical hash for every operative policy and flow category', () => {
+    const tamperCases: Array<{
+      category: string;
+      mutate: (payload: any) => void;
+    }> = [
+      {
+        category: 'stock',
+        mutate: (payload) => {
+          payload.locations[0].stocks[0].amount = '19';
+        },
+      },
+      {
+        category: 'doctrine',
+        mutate: (payload) => {
+          payload.factionSeeds[0].doctrine.publicClaim.text += '（改）';
+        },
+      },
+      {
+        category: 'herb-harvest-bounds',
+        mutate: (payload) => {
+          payload.provisionalProfile.herb.harvestPolicy.singleHarvestMax = '4';
+        },
+      },
+      {
+        category: 'herb-growth-bounds',
+        mutate: (payload) => {
+          payload.provisionalProfile.herb.harvestPolicy.maxDailyGrowthPerTick =
+            '11';
+        },
+      },
+      {
+        category: 'herb-growth-season',
+        mutate: (payload) => {
+          payload.provisionalProfile.herb.growth.spring.ferry = '11';
+        },
+      },
+      {
+        category: 'pharmacy-inflow-routine',
+        mutate: (payload) => {
+          payload.provisionalProfile.pharmacy.baselineInflow.routines[1].rate.amount =
+            '4';
+        },
+      },
+      {
+        category: 'pharmacy-inflow-average',
+        mutate: (payload) => {
+          payload.provisionalProfile.pharmacy.baselineInflow.averagePerTick.numerator =
+            '18';
+        },
+      },
+      {
+        category: 'pharmacy-resident-consumption',
+        mutate: (payload) => {
+          payload.provisionalProfile.pharmacy.residentConsumptionPerTick = '7';
+        },
+      },
+      {
+        category: 'pharmacy-wanqiao-order',
+        mutate: (payload) => {
+          payload.provisionalProfile.pharmacy.wanqiaoOrderAmount = '5';
+        },
+      },
+      {
+        category: 'pharmacy-huangfeng-tax',
+        mutate: (payload) => {
+          payload.provisionalProfile.pharmacy.huangfengTaxPerTick = '2';
+        },
+      },
+      {
+        category: 'pharmacy-deficit-policy',
+        mutate: (payload) => {
+          payload.provisionalProfile.pharmacy.deficitPolicy.afterChangqiTerminal.deficitPerTick.numerator =
+            '12';
+        },
+      },
+      {
+        category: 'population-policy',
+        mutate: (payload) => {
+          payload.provisionalProfile.populationPolicy.births.everyTicks = 61;
+        },
+      },
+      {
+        category: 'schedule-policy',
+        mutate: (payload) => {
+          payload.provisionalProfile.schedulePolicy.patrol.everyTicks = 3;
+        },
+      },
+      {
+        category: 'cache-policy',
+        mutate: (payload) => {
+          payload.provisionalProfile.cachePolicy.decayAfterTicks = 6;
+        },
+      },
+      {
+        category: 'ahe-relation-policy',
+        mutate: (payload) => {
+          payload.provisionalProfile.ahe.meaningfulRelationCapacity = 7;
+        },
+      },
+      {
+        category: 'changqi-policy',
+        mutate: (payload) => {
+          payload.provisionalProfile.changqi.terminalTick = 1;
+        },
+      },
+    ];
 
-    const changedDoctrine = structuredClone(WORLD_SIMULATION_SEED_PAYLOAD);
-    changedDoctrine.factionSeeds[0].doctrine.publicClaim.text += '（改）';
-    expect(sha256(canonicalizeWorldSimulationJson(changedDoctrine))).not.toBe(
-      WORLD_SIMULATION_SEED_HASH,
-    );
+    for (const { category, mutate } of tamperCases) {
+      const changed = structuredClone(WORLD_SIMULATION_SEED_PAYLOAD);
+      mutate(changed);
+      const changedInput = canonicalizeWorldSimulationJson(changed);
+      expect(changedInput, category).not.toBe(WORLD_SIMULATION_SEED_HASH_INPUT);
+      expect(sha256(changedInput), category).not.toBe(
+        WORLD_SIMULATION_SEED_HASH,
+      );
+    }
   });
 });
 
@@ -417,19 +570,16 @@ describe('三处既有地点与白节根初始库存', () => {
     }
   });
 
-  it('uses the accepted provisional stocks and capacities', () => {
-    expect(findStock('foothill-pavilion')).toMatchObject({
-      amount: '18',
-      capacity: '40',
-    });
-    expect(findStock('baishui-ferry')).toMatchObject({
-      amount: '72',
-      capacity: '150',
-    });
-    expect(findStock('baishui-town')).toMatchObject({
-      amount: '18',
-      capacity: '60',
-    });
+  it('uses the structured provisional stocks and capacities', () => {
+    expect(findStock('foothill-pavilion')).toMatchObject(
+      BAISHUI_PROVISIONAL_PROFILE.herb.stocks.foothill,
+    );
+    expect(findStock('baishui-ferry')).toMatchObject(
+      BAISHUI_PROVISIONAL_PROFILE.herb.stocks.ferry,
+    );
+    expect(findStock('baishui-town')).toMatchObject(
+      BAISHUI_PROVISIONAL_PROFILE.herb.stocks.pharmacy,
+    );
     for (const location of WORLD_LOCATION_SEEDS) {
       for (const stock of location.stocks) {
         expect(stock.stock.resourceId).toBe('herb.baijie-root');
@@ -449,23 +599,47 @@ describe('三处既有地点与白节根初始库存', () => {
       rates(season).find((rate) => rate.location.placeId === placeId)!
         .amountPerTick;
 
-    expect(rateFor('spring', 'foothill-pavilion')).toBe('2');
-    expect(rateFor('spring', 'baishui-ferry')).toBe('10');
-    expect(rateFor('summer', 'foothill-pavilion')).toBe('1');
-    expect(rateFor('summer', 'baishui-ferry')).toBe('6');
-    expect(rateFor('autumn', 'foothill-pavilion')).toBe('2');
-    expect(rateFor('autumn', 'baishui-ferry')).toBe('8');
-    expect(rateFor('winter', 'foothill-pavilion')).toBe('0');
-    expect(rateFor('winter', 'baishui-ferry')).toBe('2');
+    expect(rateFor('spring', 'foothill-pavilion')).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.herb.growth.spring.foothill,
+    );
+    expect(rateFor('spring', 'baishui-ferry')).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.herb.growth.spring.ferry,
+    );
+    expect(rateFor('summer', 'foothill-pavilion')).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.herb.growth.summer.foothill,
+    );
+    expect(rateFor('summer', 'baishui-ferry')).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.herb.growth.summer.ferry,
+    );
+    expect(rateFor('autumn', 'foothill-pavilion')).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.herb.growth.autumn.foothill,
+    );
+    expect(rateFor('autumn', 'baishui-ferry')).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.herb.growth.autumn.ferry,
+    );
+    expect(rateFor('winter', 'foothill-pavilion')).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.herb.growth.winter.foothill,
+    );
+    expect(rateFor('winter', 'baishui-ferry')).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.herb.growth.winter.ferry,
+    );
     expect(BAISHUI_HERB_GROWTH_PROFILE.recovering).toMatchObject({
-      thresholdPercentOfCapacity: 20,
-      durationTicks: 3,
-      multiplierNumerator: 1,
-      multiplierDenominator: 2,
+      thresholdPercentOfCapacity:
+        BAISHUI_PROVISIONAL_PROFILE.herb.growth.recovering
+          .thresholdPercentOfCapacity,
+      durationTicks:
+        BAISHUI_PROVISIONAL_PROFILE.herb.growth.recovering.durationTicks,
+      multiplierNumerator:
+        BAISHUI_PROVISIONAL_PROFILE.herb.growth.recovering.multiplierNumerator,
+      multiplierDenominator:
+        BAISHUI_PROVISIONAL_PROFILE.herb.growth.recovering
+          .multiplierDenominator,
     });
     expect(BAISHUI_HERB_GROWTH_PROFILE.dormant).toMatchObject({
-      durationTicks: 5,
-      amountPerTick: '0',
+      durationTicks:
+        BAISHUI_PROVISIONAL_PROFILE.herb.growth.dormant.durationTicks,
+      amountPerTick:
+        BAISHUI_PROVISIONAL_PROFILE.herb.growth.dormant.amountPerTick,
     });
     expect(
       new Set([
@@ -479,16 +653,19 @@ describe('三处既有地点与白节根初始库存', () => {
         expect(
           compareWorldAmounts(
             rate.amountPerTick,
-            BAISHUI_PROVISIONAL_NUMBERS.herb.maxDailyGrowthPerTick,
+            BAISHUI_PROVISIONAL_PROFILE.herb.harvestPolicy
+              .maxDailyGrowthPerTick,
           ),
         ).toBeLessThanOrEqual(0);
       }
     }
-    expect(BAISHUI_PROVISIONAL_NUMBERS.herb.singleHarvestMax).toBe('3');
+    expect(
+      BAISHUI_PROVISIONAL_PROFILE.herb.harvestPolicy.singleHarvestMax,
+    ).toBe('3');
     expect(
       compareWorldAmounts(
         CHANGQI_TERMINAL_DEMO.preTerminalHarvest.amount,
-        BAISHUI_PROVISIONAL_NUMBERS.herb.singleHarvestMax,
+        BAISHUI_PROVISIONAL_PROFILE.herb.harvestPolicy.singleHarvestMax,
       ),
     ).toBeLessThanOrEqual(0);
   });
@@ -518,7 +695,10 @@ describe('三处既有地点与白节根初始库存', () => {
       (sum, stock) => sum + parseWorldAmount(stock.amount),
       0n,
     );
-    expect(total).toBe(108n);
+    const expectedTotal = Object.values(
+      BAISHUI_PROVISIONAL_PROFILE.herb.stocks,
+    ).reduce((sum, stock) => sum + parseWorldAmount(stock.amount), 0n);
+    expect(total).toBe(expectedTotal);
     for (const stock of stocks) {
       expect(compareWorldAmounts(stock.amount, maxAmount)).toBeLessThanOrEqual(
         0,
@@ -541,11 +721,205 @@ describe('三处既有地点与白节根初始库存', () => {
   });
 });
 
+describe('暂定控制的结构化算术与日程派生', () => {
+  const profile = BAISHUI_PROVISIONAL_PROFILE;
+
+  it('keeps harvest bounds, stocks and growth rates internally consistent', () => {
+    expect(
+      profile.herb.harvestPolicy.recoveringThresholdPercentOfCapacity,
+    ).toBe(profile.herb.growth.recovering.thresholdPercentOfCapacity);
+    expect(profile.herb.harvestPolicy.recoveringDurationTicks).toBe(
+      profile.herb.growth.recovering.durationTicks,
+    );
+    expect(profile.herb.harvestPolicy.dormantDurationTicks).toBe(
+      profile.herb.growth.dormant.durationTicks,
+    );
+    for (const season of ['spring', 'summer', 'autumn', 'winter'] as const) {
+      for (const place of ['foothill', 'ferry'] as const) {
+        expect(
+          compareWorldAmounts(
+            profile.herb.growth[season][place],
+            profile.herb.harvestPolicy.maxDailyGrowthPerTick,
+          ),
+        ).toBeLessThanOrEqual(0);
+      }
+    }
+    expect(
+      compareWorldAmounts(
+        profile.herb.harvestPolicy.singleHarvestMax,
+        profile.herb.stocks.foothill.capacity,
+      ),
+    ).toBeLessThanOrEqual(0);
+  });
+
+  it('derives baseline inflow, outflow and deficit from the structured routines and fees', () => {
+    const pharmacy = profile.pharmacy;
+    const routineFractions = pharmacy.baselineInflow.routines.map((routine) =>
+      fraction(
+        parseWorldAmount(routine.rate.amount),
+        BigInt(routine.rate.everyTicks),
+      ),
+    );
+    const inflow = routineFractions.reduce(
+      (sum, value) => addFractions(sum, value),
+      fraction(0n, 1n),
+    );
+    expect(inflow).toEqual(pharmacy.baselineInflow.averagePerTick);
+
+    const outflow = [
+      fraction(parseWorldAmount(pharmacy.residentConsumptionPerTick), 1n),
+      fraction(parseWorldAmount(pharmacy.spoilagePerTick), 1n),
+      fraction(parseWorldAmount(pharmacy.huangfengTaxPerTick), 1n),
+      fraction(
+        parseWorldAmount(pharmacy.wanqiaoOrderAmount),
+        BigInt(pharmacy.wanqiaoOrderEveryTicks),
+      ),
+    ].reduce((sum, value) => addFractions(sum, value), fraction(0n, 1n));
+    expect(outflow).toEqual(pharmacy.outflowAveragePerTick);
+    expect(subtractFractions(outflow, inflow)).toEqual(
+      pharmacy.baselineDeficitPerTick,
+    );
+
+    const afterChangqiInflow = pharmacy.baselineInflow.routines
+      .filter((routine) => routine.stopsAfterNpcTerminal === undefined)
+      .map((routine) =>
+        fraction(
+          parseWorldAmount(routine.rate.amount),
+          BigInt(routine.rate.everyTicks),
+        ),
+      )
+      .reduce((sum, value) => addFractions(sum, value), fraction(0n, 1n));
+    expect(afterChangqiInflow).toEqual(
+      pharmacy.deficitPolicy.afterChangqiTerminal.inflowPerTick,
+    );
+    const afterChangqiDeficit = subtractFractions(outflow, afterChangqiInflow);
+    expect(afterChangqiDeficit).toEqual(
+      pharmacy.deficitPolicy.afterChangqiTerminal.deficitPerTick,
+    );
+    expect(
+      divideAmountByFraction(
+        profile.herb.stocks.pharmacy.amount,
+        afterChangqiDeficit,
+      ),
+    ).toEqual(
+      pharmacy.deficitPolicy.afterChangqiTerminal.daysToZeroAtInitialStock,
+    );
+
+    const patrolReduction = fraction(
+      parseWorldAmount(
+        pharmacy.deficitPolicy.patrolTighteningHarvestReductionPerTick,
+      ),
+      1n,
+    );
+    const afterPatrolInflow = subtractFractions(
+      afterChangqiInflow,
+      patrolReduction,
+    );
+    expect(afterPatrolInflow).toEqual(
+      pharmacy.deficitPolicy.afterPatrolTightening.inflowPerTick,
+    );
+    const afterPatrolDeficit = subtractFractions(outflow, afterPatrolInflow);
+    expect(afterPatrolDeficit).toEqual(
+      pharmacy.deficitPolicy.afterPatrolTightening.deficitPerTick,
+    );
+    expect(
+      divideAmountByFraction(
+        profile.herb.stocks.pharmacy.amount,
+        afterPatrolDeficit,
+      ),
+    ).toEqual(
+      pharmacy.deficitPolicy.afterPatrolTightening.daysToZeroAtInitialStock,
+    );
+  });
+
+  it('keeps changqi harvest, cache and population figures mutually bounded', () => {
+    expect(profile.changqi.dailyHarvest).toBe(profile.cachePolicy.herbQuantity);
+    expect(
+      compareWorldAmounts(
+        profile.changqi.dailyHarvest,
+        profile.herb.harvestPolicy.singleHarvestMax,
+      ),
+    ).toBeLessThanOrEqual(0);
+    expect(parseWorldAmount(profile.changqi.townPopulationAfterDeath)).toBe(
+      parseWorldAmount(profile.populationPolicy.initialSize) -
+        parseWorldAmount(profile.populationPolicy.deaths.amount),
+    );
+  });
+
+  it('keeps duplicated cadences and relation policy tied to the provisional source', () => {
+    expect(profile.schedulePolicy.terminalDemo.dueTick).toBe(
+      profile.changqi.terminalTick,
+    );
+    expect(profile.schedulePolicy.cacheDecay.dueTick).toBe(
+      profile.changqi.terminalTick + profile.cachePolicy.decayAfterTicks,
+    );
+    expect(profile.schedulePolicy.wanqiaoOrder.everyTicks).toBe(
+      profile.pharmacy.wanqiaoOrderEveryTicks,
+    );
+    expect(profile.schedulePolicy.populationCheck.everyTicks).toBe(
+      profile.populationPolicy.migrationCheckEveryTicks,
+    );
+    expect(BAISHUI_POPULATION_DYNAMICS.baselineBirthEveryTicks).toBe(
+      profile.populationPolicy.births.everyTicks,
+    );
+    expect(BAISHUI_POPULATION_DYNAMICS.baselineDeathEveryTicks).toBe(
+      profile.populationPolicy.deaths.everyTicks,
+    );
+    expect(BAISHUI_POPULATION_DYNAMICS.gathererRole.delta).toBe(
+      profile.populationPolicy.gathererTerminalRoleDelta,
+    );
+    const ahe = WORLD_NPC_SEEDS.find((seed) => seed.identity.npcId === 'ahe')!;
+    expect(ahe.relationPolicy?.meaningfulRelationCapacity).toBe(
+      profile.ahe.meaningfulRelationCapacity,
+    );
+    expect(ahe.relationPolicy?.progressScores[0].scores).toEqual(
+      profile.ahe.afterDeparture,
+    );
+    expect(ahe.relationPolicy?.progressScores[1].scores).toEqual(
+      profile.ahe.afterBaishui,
+    );
+  });
+
+  it('keeps deficit thresholds ordered and cache/terminal values derived from policy', () => {
+    expect(
+      profile.pharmacy.deficitPolicy.tightWhenDeficitDaysAtOrBelow,
+    ).toBeGreaterThan(
+      profile.pharmacy.deficitPolicy.crisisWhenDeficitDaysAtOrBelow,
+    );
+    expect(
+      profile.pharmacy.deficitPolicy.crisisWhenDeficitDaysAtOrBelow,
+    ).toBeGreaterThan(0);
+    expect(profile.pharmacy.deficitPolicy.lowTurnoverWhenDaysBelow).toBe(
+      profile.pharmacy.deficitPolicy.crisisWhenDeficitDaysAtOrBelow,
+    );
+    expect(CHANGQI_CACHE_TEMPLATE.decayAfterTicks).toBe(
+      profile.cachePolicy.decayAfterTicks,
+    );
+    expect(CHANGQI_CACHE_TEMPLATE.items.map((item) => item.quantity)).toEqual([
+      profile.cachePolicy.herbQuantity,
+      profile.cachePolicy.tallyQuantity,
+      profile.cachePolicy.knifeQuantity,
+    ]);
+    expect(CHANGQI_CACHE_TEMPLATE.aheNeverClaims).toBe(
+      profile.cachePolicy.aheNeverClaims,
+    );
+    expect(CHANGQI_CACHE_TEMPLATE.backpackRequired).toBe(
+      profile.cachePolicy.backpackRequired,
+    );
+    expect(CHANGQI_TERMINAL_DEMO.preTerminalHarvest.amount).toBe(
+      profile.changqi.dailyHarvest,
+    );
+    expect(CHANGQI_TERMINAL_DEMO.populationTransition.sizeAfter).toBe(
+      profile.changqi.townPopulationAfterDeath,
+    );
+  });
+});
+
 describe('聚合人口与角色分项', () => {
   it('seeds one cohort at 220/260 and no population location stock', () => {
     expect(BAISHUI_TOWN_POPULATION_COHORT).toMatchObject({
-      size: '220',
-      capacity: '260',
+      size: BAISHUI_PROVISIONAL_PROFILE.populationPolicy.initialSize,
+      capacity: BAISHUI_PROVISIONAL_PROFILE.populationPolicy.capacity,
       resourceId: 'population.residents',
     });
     expect(BAISHUI_TOWN_POPULATION_COHORT.cohort.actor).toEqual(
@@ -984,9 +1358,18 @@ describe('物品目录、遗藏模板与确定性终局', () => {
     expect(
       CHANGQI_CACHE_TEMPLATE.items.map((item) => [item.itemId, item.quantity]),
     ).toEqual([
-      ['story.herb.ningxi-root', '3'],
-      ['world.item.pharmacy-tally', '1'],
-      ['world.item.gatherer-knife', '1'],
+      [
+        'story.herb.ningxi-root',
+        BAISHUI_PROVISIONAL_PROFILE.cachePolicy.herbQuantity,
+      ],
+      [
+        'world.item.pharmacy-tally',
+        BAISHUI_PROVISIONAL_PROFILE.cachePolicy.tallyQuantity,
+      ],
+      [
+        'world.item.gatherer-knife',
+        BAISHUI_PROVISIONAL_PROFILE.cachePolicy.knifeQuantity,
+      ],
     ]);
     expect(CHANGQI_CACHE_TEMPLATE.claimOrder[0]).toEqual({
       kind: 'player-when-present',
@@ -1000,9 +1383,13 @@ describe('物品目录、遗藏模板与确定性终局', () => {
 
   it('keeps the demo harvest and cache from double-counting herb', () => {
     expect(CHANGQI_TERMINAL_DEMO.preTerminalHarvest).toMatchObject({
-      amount: '3',
+      amount: BAISHUI_PROVISIONAL_PROFILE.changqi.dailyHarvest,
       reason: 'harvest',
-      expectedAmountAfter: '15',
+      expectedAmountAfter: (
+        parseWorldAmount(
+          BAISHUI_PROVISIONAL_PROFILE.herb.stocks.foothill.amount,
+        ) - parseWorldAmount(BAISHUI_PROVISIONAL_PROFILE.changqi.dailyHarvest)
+      ).toString(),
     });
     expect(CHANGQI_TERMINAL_DEMO.preTerminalHarvest.stock).toMatchObject({
       resourceId: 'herb.baijie-root',
@@ -1017,7 +1404,11 @@ describe('物品目录、遗藏模板与确定性终局', () => {
         CHANGQI_TERMINAL_DEMO.preTerminalHarvest.amount,
       ),
     ).toBeLessThanOrEqual(0);
-    expect(parseWorldAmount('18') - parseWorldAmount('3')).toBe(15n);
+    expect(
+      parseWorldAmount(
+        BAISHUI_PROVISIONAL_PROFILE.herb.stocks.foothill.amount,
+      ) - parseWorldAmount(BAISHUI_PROVISIONAL_PROFILE.changqi.dailyHarvest),
+    ).toBe(15n);
   });
 
   it('matches the cache contents to the simulated NPC carry set', () => {
@@ -1064,18 +1455,26 @@ describe('物品目录、遗藏模板与确定性终局', () => {
     )!;
     expect(transfer.from.account.kind).toBe('location');
     expect(transfer.to.account.kind).toBe('actor');
-    expect(transfer.amount).toBe('3');
+    expect(transfer.amount).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.changqi.dailyHarvest,
+    );
     expect(transfer.reason).toBe('harvest');
     expect(transfer.from.resourceId).toBe('herb.baijie-root');
     const population = CHANGQI_TERMINAL_DEMO.expectedFacts.find(
       (fact) => fact.kind === 'population.transitioned',
     )!;
-    expect(population.deaths).toBe('1');
-    expect(population.sizeAfter).toBe('219');
+    expect(population.deaths).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.populationPolicy.deaths.amount,
+    );
+    expect(population.sizeAfter).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.changqi.townPopulationAfterDeath,
+    );
     expect(
       CHANGQI_TERMINAL_DEMO.executorGaps.map((gap) => gap.factKind).sort(),
     ).toEqual(['cache.decayed', 'npc.terminated']);
-    expect(CHANGQI_TERMINAL_DEMO.timeline.at(-1)?.atTick).toBe(5);
+    expect(CHANGQI_TERMINAL_DEMO.timeline.at(-1)?.atTick).toBe(
+      BAISHUI_PROVISIONAL_PROFILE.cachePolicy.decayAfterTicks,
+    );
     expect(CHANGQI_TERMINAL_DEMO.storyGuardRef).toBe(
       'story.protected.baishui-v1',
     );
@@ -1098,57 +1497,108 @@ describe('物品目录、遗藏模板与确定性终局', () => {
 });
 
 describe('日程、时间线与剧情保护', () => {
-  it('keeps schedule ids unique and uses the accepted cadences', () => {
+  it('derives every schedule cadence from the provisional schedule policy', () => {
+    const profile = BAISHUI_PROVISIONAL_PROFILE;
     const ids = WORLD_SCHEDULE_SEEDS.map((schedule) => schedule.scheduleId);
     expect(new Set(ids).size).toBe(ids.length);
     const byId = new Map(
       WORLD_SCHEDULE_SEEDS.map((schedule) => [schedule.scheduleId, schedule]),
     );
+
     expect(byId.get('schedule.ahe.daily-ferry')).toMatchObject({
-      dueTick: 0,
-      repeatEveryTicks: 1,
+      dueTick: profile.schedulePolicy.aheFerry.firstDueTick,
+      repeatEveryTicks: profile.schedulePolicy.aheFerry.everyTicks,
       storyProtected: true,
     });
     expect(byId.get('schedule.baishui-town.dawn-ferry')).toMatchObject({
-      dueTick: 0,
-      repeatEveryTicks: 1,
+      dueTick: profile.schedulePolicy.townFerry.firstDueTick,
+      repeatEveryTicks: profile.schedulePolicy.townFerry.everyTicks,
       storyProtected: true,
     });
     expect(byId.get('schedule.huangfeng.patrol.foothill')).toMatchObject({
-      dueTick: 1,
-      repeatEveryTicks: 2,
+      dueTick: profile.schedulePolicy.patrol.foothillFirstDueTick,
+      repeatEveryTicks: profile.schedulePolicy.patrol.everyTicks,
     });
     expect(byId.get('schedule.huangfeng.patrol.ferry')).toMatchObject({
-      dueTick: 2,
-      repeatEveryTicks: 2,
+      dueTick: profile.schedulePolicy.patrol.ferryFirstDueTick,
+      repeatEveryTicks: profile.schedulePolicy.patrol.everyTicks,
     });
     expect(byId.get('schedule.wanqiao.herb-order')).toMatchObject({
-      dueTick: 0,
-      repeatEveryTicks: 7,
+      dueTick: profile.schedulePolicy.wanqiaoOrder.firstDueTick,
+      repeatEveryTicks: profile.schedulePolicy.wanqiaoOrder.everyTicks,
+    });
+    expect(
+      byId.get('schedule.baishui-town.pharmacy-consumption'),
+    ).toMatchObject({
+      dueTick: profile.schedulePolicy.pharmacyFlows.firstDueTick,
+      repeatEveryTicks: profile.schedulePolicy.pharmacyFlows.everyTicks,
+    });
+    expect(byId.get('schedule.huangfeng.drug-tax')).toMatchObject({
+      dueTick: profile.schedulePolicy.pharmacyFlows.firstDueTick,
+      repeatEveryTicks: profile.schedulePolicy.pharmacyFlows.everyTicks,
     });
     expect(byId.get('schedule.baishui-town.population-check')).toMatchObject({
-      dueTick: 7,
-      repeatEveryTicks: 7,
+      dueTick: profile.schedulePolicy.populationCheck.firstDueTick,
+      repeatEveryTicks: profile.schedulePolicy.populationCheck.everyTicks,
     });
     expect(byId.get('schedule.baishui-town.births')).toMatchObject({
-      dueTick: 60,
-      repeatEveryTicks: 60,
+      dueTick: profile.populationPolicy.births.everyTicks,
+      repeatEveryTicks: profile.populationPolicy.births.everyTicks,
     });
     expect(byId.get('schedule.baishui-town.deaths')).toMatchObject({
-      dueTick: 45,
-      repeatEveryTicks: 45,
+      dueTick: profile.populationPolicy.deaths.everyTicks,
+      repeatEveryTicks: profile.populationPolicy.deaths.everyTicks,
     });
     expect(byId.get('schedule.baishui-town.search-changqi')).toMatchObject({
-      dueTick: 1,
+      dueTick: profile.schedulePolicy.searchChangqi.dueTick,
     });
     expect(byId.get('schedule.changqi.terminal-demo')).toMatchObject({
-      dueTick: 0,
+      dueTick: profile.schedulePolicy.terminalDemo.dueTick,
       silentZoneAware: true,
     });
     expect(byId.get('schedule.cache.changqi.decay')).toMatchObject({
-      dueTick: 5,
+      dueTick: profile.schedulePolicy.cacheDecay.dueTick,
       silentZoneAware: true,
     });
+
+    const order = byId.get('schedule.wanqiao.herb-order')!;
+    expect(order.intent.summary).toContain(profile.pharmacy.wanqiaoOrderAmount);
+    expect(order.intent.summary).toContain(
+      String(profile.pharmacy.wanqiaoOrderEveryTicks),
+    );
+    expect(order.intent.summary).toContain(
+      String(profile.pharmacy.orderPolicy.overdueTicks),
+    );
+    const consumption = byId.get('schedule.baishui-town.pharmacy-consumption')!;
+    expect(consumption.intent.summary).toContain(
+      profile.pharmacy.residentConsumptionPerTick,
+    );
+    expect(consumption.intent.summary).toContain(
+      profile.pharmacy.spoilagePerTick,
+    );
+    const tax = byId.get('schedule.huangfeng.drug-tax')!;
+    expect(tax.intent.summary).toContain(
+      String(profile.pharmacy.huangfengTaxPercentOfHarvest),
+    );
+    expect(tax.intent.summary).toContain(profile.pharmacy.huangfengTaxPerTick);
+    const patrol = byId.get('schedule.huangfeng.patrol.foothill')!;
+    expect(patrol.intent.summary).toContain(
+      String(profile.schedulePolicy.patrol.everyTicks),
+    );
+    const births = byId.get('schedule.baishui-town.births')!;
+    expect(births.intent.summary).toContain(
+      String(profile.populationPolicy.births.everyTicks),
+    );
+    expect(births.intent.summary).toContain(
+      profile.populationPolicy.births.amount,
+    );
+    const deaths = byId.get('schedule.baishui-town.deaths')!;
+    expect(deaths.intent.summary).toContain(
+      String(profile.populationPolicy.deaths.everyTicks),
+    );
+    expect(deaths.intent.summary).toContain(
+      profile.populationPolicy.deaths.amount,
+    );
   });
 
   it('never targets the reed-berth facility and never schedules player actors', () => {
@@ -1168,26 +1618,89 @@ describe('日程、时间线与剧情保护', () => {
 
 describe('暂定数值显式且与验收简案一致', () => {
   it('matches the accepted provisional seed table', () => {
-    expect(BAISHUI_PROVISIONAL_NUMBERS.herb.foothillPatch).toEqual({
+    expect(BAISHUI_PROVISIONAL_PROFILE.herb.stocks.foothill).toEqual({
       amount: '18',
       capacity: '40',
     });
-    expect(BAISHUI_PROVISIONAL_NUMBERS.herb.ferryReeds).toEqual({
+    expect(BAISHUI_PROVISIONAL_PROFILE.herb.stocks.ferry).toEqual({
       amount: '72',
       capacity: '150',
     });
-    expect(BAISHUI_PROVISIONAL_NUMBERS.herb.townPharmacy).toEqual({
+    expect(BAISHUI_PROVISIONAL_PROFILE.herb.stocks.pharmacy).toEqual({
       amount: '18',
       capacity: '60',
     });
-    expect(BAISHUI_PROVISIONAL_NUMBERS.population.initialSize).toBe('220');
-    expect(BAISHUI_PROVISIONAL_NUMBERS.population.capacity).toBe('260');
-    expect(BAISHUI_PROVISIONAL_NUMBERS.changqi.dailyHarvest).toBe('3');
-    expect(BAISHUI_PROVISIONAL_NUMBERS.changqi.decayAfterTicks).toBe(5);
-    expect(BAISHUI_PROVISIONAL_NUMBERS.routes.wanqiaoOrderAmount).toBe('4');
-    expect(BAISHUI_PROVISIONAL_NUMBERS.routes.wanqiaoOrderEveryTicks).toBe(7);
     expect(
-      BAISHUI_PROVISIONAL_NUMBERS.pharmacy.huangfengTaxPercentOfHarvest,
+      BAISHUI_PROVISIONAL_PROFILE.herb.harvestPolicy.singleHarvestMax,
+    ).toBe('3');
+    expect(
+      BAISHUI_PROVISIONAL_PROFILE.herb.harvestPolicy.maxDailyGrowthPerTick,
+    ).toBe('10');
+    expect(BAISHUI_PROVISIONAL_PROFILE.herb.growth).toMatchObject({
+      spring: { foothill: '2', ferry: '10' },
+      summer: { foothill: '1', ferry: '6' },
+      autumn: { foothill: '2', ferry: '8' },
+      winter: { foothill: '0', ferry: '2' },
+      recovering: {
+        thresholdPercentOfCapacity: 20,
+        durationTicks: 3,
+        multiplierNumerator: 1,
+        multiplierDenominator: 2,
+      },
+      dormant: { durationTicks: 5, amountPerTick: '0' },
+    });
+    expect(BAISHUI_PROVISIONAL_PROFILE.populationPolicy.initialSize).toBe(
+      '220',
+    );
+    expect(BAISHUI_PROVISIONAL_PROFILE.populationPolicy.capacity).toBe('260');
+    expect(BAISHUI_PROVISIONAL_PROFILE.changqi.dailyHarvest).toBe('3');
+    expect(BAISHUI_PROVISIONAL_PROFILE.cachePolicy.decayAfterTicks).toBe(5);
+    expect(BAISHUI_PROVISIONAL_PROFILE.pharmacy.wanqiaoOrderAmount).toBe('4');
+    expect(BAISHUI_PROVISIONAL_PROFILE.pharmacy.wanqiaoOrderEveryTicks).toBe(7);
+    expect(
+      BAISHUI_PROVISIONAL_PROFILE.pharmacy.huangfengTaxPercentOfHarvest,
     ).toBe(10);
+    expect(
+      BAISHUI_PROVISIONAL_PROFILE.pharmacy.baselineInflow.averagePerTick,
+    ).toEqual({ numerator: '17', denominator: 2 });
+    expect(BAISHUI_PROVISIONAL_PROFILE.pharmacy.outflowAveragePerTick).toEqual({
+      numerator: '60',
+      denominator: 7,
+    });
+    expect(BAISHUI_PROVISIONAL_PROFILE.pharmacy.baselineDeficitPerTick).toEqual(
+      { numerator: '1', denominator: 14 },
+    );
+    expect(
+      BAISHUI_PROVISIONAL_PROFILE.pharmacy.deficitPolicy.afterChangqiTerminal,
+    ).toMatchObject({
+      inflowPerTick: { numerator: '7', denominator: 1 },
+      deficitPerTick: { numerator: '11', denominator: 7 },
+      daysToZeroAtInitialStock: { numerator: '126', denominator: 11 },
+    });
+    expect(
+      BAISHUI_PROVISIONAL_PROFILE.pharmacy.deficitPolicy.afterPatrolTightening,
+    ).toMatchObject({
+      inflowPerTick: { numerator: '6', denominator: 1 },
+      deficitPerTick: { numerator: '18', denominator: 7 },
+      daysToZeroAtInitialStock: { numerator: '7', denominator: 1 },
+    });
+    expect(BAISHUI_PROVISIONAL_PROFILE.schedulePolicy.wanqiaoOrder).toEqual({
+      firstDueTick: 0,
+      everyTicks: 7,
+    });
+    expect(BAISHUI_PROVISIONAL_PROFILE.populationPolicy.births).toEqual({
+      amount: '1',
+      everyTicks: 60,
+    });
+    expect(BAISHUI_PROVISIONAL_PROFILE.populationPolicy.deaths).toEqual({
+      amount: '1',
+      everyTicks: 45,
+    });
+    expect(BAISHUI_PROVISIONAL_PROFILE.cachePolicy.claimOrder).toEqual([
+      'player-when-present',
+      'baishui-town-populace',
+      'huangfeng',
+      'wanqiao',
+    ]);
   });
 });

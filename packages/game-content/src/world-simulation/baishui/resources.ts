@@ -4,7 +4,7 @@ import {
   BAISHUI_ITEM_IDS,
   BAISHUI_RESOURCE_IDS,
 } from './ids.js';
-import { BAISHUI_PROVISIONAL_NUMBERS as NUMBERS } from './provisional.js';
+import { BAISHUI_PROVISIONAL_PROFILE as NUMBERS } from './provisional.js';
 import { SOURCE_REFS, WORLD_LOCATION_REFS } from './refs.js';
 import {
   WorldHerbGrowthProfileV1Schema,
@@ -59,7 +59,7 @@ export const WORLD_SIMULATION_RESOURCES: readonly WorldResourceSeedV1[] = [
       transferable: false,
       naturallyGrowing: true,
       destructible: true,
-      maxAmount: NUMBERS.population.worldMaxAmount,
+      maxAmount: NUMBERS.populationPolicy.worldMaxAmount,
     },
     itemIds: [],
     sourceRefs: [
@@ -88,11 +88,11 @@ export const BAISHUI_HERB_GROWTH_PROFILE: WorldHerbGrowthProfileV1 =
         rates: [
           {
             location: foothillPavilion,
-            amountPerTick: NUMBERS.herb.springGrowthPerTick.foothill,
+            amountPerTick: NUMBERS.herb.growth.spring.foothill,
           },
           {
             location: baishuiFerry,
-            amountPerTick: NUMBERS.herb.springGrowthPerTick.ferry,
+            amountPerTick: NUMBERS.herb.growth.spring.ferry,
           },
         ],
       },
@@ -103,11 +103,11 @@ export const BAISHUI_HERB_GROWTH_PROFILE: WorldHerbGrowthProfileV1 =
         rates: [
           {
             location: foothillPavilion,
-            amountPerTick: NUMBERS.herb.summerGrowthPerTick.foothill,
+            amountPerTick: NUMBERS.herb.growth.summer.foothill,
           },
           {
             location: baishuiFerry,
-            amountPerTick: NUMBERS.herb.summerGrowthPerTick.ferry,
+            amountPerTick: NUMBERS.herb.growth.summer.ferry,
           },
         ],
       },
@@ -118,11 +118,11 @@ export const BAISHUI_HERB_GROWTH_PROFILE: WorldHerbGrowthProfileV1 =
         rates: [
           {
             location: foothillPavilion,
-            amountPerTick: NUMBERS.herb.autumnGrowthPerTick.foothill,
+            amountPerTick: NUMBERS.herb.growth.autumn.foothill,
           },
           {
             location: baishuiFerry,
-            amountPerTick: NUMBERS.herb.autumnGrowthPerTick.ferry,
+            amountPerTick: NUMBERS.herb.growth.autumn.ferry,
           },
         ],
       },
@@ -133,11 +133,11 @@ export const BAISHUI_HERB_GROWTH_PROFILE: WorldHerbGrowthProfileV1 =
         rates: [
           {
             location: foothillPavilion,
-            amountPerTick: NUMBERS.herb.winterGrowthPerTick.foothill,
+            amountPerTick: NUMBERS.herb.growth.winter.foothill,
           },
           {
             location: baishuiFerry,
-            amountPerTick: NUMBERS.herb.winterGrowthPerTick.ferry,
+            amountPerTick: NUMBERS.herb.growth.winter.ferry,
           },
         ],
       },
@@ -146,17 +146,18 @@ export const BAISHUI_HERB_GROWTH_PROFILE: WorldHerbGrowthProfileV1 =
       version: 1,
       ruleId: BAISHUI_GROWTH_RULE_IDS.recovering,
       thresholdPercentOfCapacity:
-        NUMBERS.herb.recovering.thresholdPercentOfCapacity,
-      durationTicks: NUMBERS.herb.recovering.durationTicks,
-      multiplierNumerator: NUMBERS.herb.recovering.multiplierNumerator,
-      multiplierDenominator: NUMBERS.herb.recovering.multiplierDenominator,
+        NUMBERS.herb.growth.recovering.thresholdPercentOfCapacity,
+      durationTicks: NUMBERS.herb.growth.recovering.durationTicks,
+      multiplierNumerator: NUMBERS.herb.growth.recovering.multiplierNumerator,
+      multiplierDenominator:
+        NUMBERS.herb.growth.recovering.multiplierDenominator,
       appliesTo: [foothillPavilion, baishuiFerry],
     },
     dormant: {
       version: 1,
       ruleId: BAISHUI_GROWTH_RULE_IDS.dormant,
-      durationTicks: NUMBERS.herb.dormant.durationTicks,
+      durationTicks: NUMBERS.herb.growth.dormant.durationTicks,
       appliesTo: [foothillPavilion, baishuiFerry],
-      amountPerTick: NUMBERS.herb.dormant.amountPerTick,
+      amountPerTick: NUMBERS.herb.growth.dormant.amountPerTick,
     },
   });

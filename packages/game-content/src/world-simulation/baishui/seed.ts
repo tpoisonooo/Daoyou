@@ -11,6 +11,7 @@ import {
   BAISHUI_POPULATION_DYNAMICS,
   BAISHUI_TOWN_POPULATION_COHORT,
 } from './populations.js';
+import { BAISHUI_PROVISIONAL_PROFILE } from './provisional.js';
 import {
   BAISHUI_HERB_GROWTH_PROFILE,
   WORLD_SIMULATION_RESOURCES,
@@ -32,6 +33,7 @@ export const WORLD_SIMULATION_SEED_PAYLOAD: WorldSimulationSeedPayloadV1 =
     locations: WORLD_LOCATION_SEEDS,
     flows: WORLD_SIMULATION_FLOWS,
     population: BAISHUI_TOWN_POPULATION_COHORT,
+    provisionalProfile: BAISHUI_PROVISIONAL_PROFILE,
     populationDynamics: BAISHUI_POPULATION_DYNAMICS,
     factionSeeds: WORLD_FACTION_SEEDS,
     npcSeeds: WORLD_NPC_SEEDS,
@@ -47,7 +49,7 @@ export const WORLD_SIMULATION_SEED_HASH_INPUT = canonicalizeWorldSimulationJson(
 );
 
 export const WORLD_SIMULATION_SEED_HASH =
-  'sha256:6920115a792e6fdd8c755eaf5e5d25ae52ac03f9a6b6abf00f0882fc53bb0bbd';
+  'sha256:40311502d28eb6bc379e6729b2952b50066e08630f0edb0228ee1e2bc711c554';
 
 export const WORLD_SIMULATION_SEED_STATE: WorldStateV1 =
   WorldStateV1Schema.parse({

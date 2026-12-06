@@ -20,7 +20,7 @@ import {
   WORLD_SIMULATION_INITIAL_REVISION,
   WORLD_SIMULATION_WORLD_ID,
 } from './ids.js';
-import { BAISHUI_PROVISIONAL_NUMBERS as NUMBERS } from './provisional.js';
+import { BAISHUI_PROVISIONAL_PROFILE as NUMBERS } from './provisional.js';
 import { SOURCE_REFS, WORLD_ACTOR_REFS, WORLD_LOCATION_REFS } from './refs.js';
 import {
   WorldAggregateSubjectSeedV1Schema,
@@ -86,42 +86,45 @@ export const BAISHUI_TOWN_POPULACE_SEED =
       {
         roleId: 'role.baishui-town.boat-workers',
         displayName: '船工与渡工',
-        count: NUMBERS.population.boatWorkers,
+        count: NUMBERS.populationPolicy.roleCounts.boatWorkers,
         descriptive: true,
         countsTowardCohort: false,
-        note: proposed('约 12 名船工与渡工；镇渡、沿岸船与夜渡都靠他们。', [
-          SOURCE_REFS.facilityTownFerry,
-          SOURCE_REFS.performanceMorning,
-        ]),
+        note: proposed(
+          `约 ${NUMBERS.populationPolicy.roleCounts.boatWorkers} 名船工与渡工；镇渡、沿岸船与夜渡都靠他们。`,
+          [SOURCE_REFS.facilityTownFerry, SOURCE_REFS.performanceMorning],
+        ),
       },
       {
         roleId: 'role.baishui-town.gatherers',
         displayName: '采药人',
-        count: NUMBERS.population.gatherers,
+        count: NUMBERS.populationPolicy.roleCounts.gatherers,
         descriptive: true,
         countsTowardCohort: false,
         note: proposed(
-          '8 名采药人，含常青；常青是唯一常规上柳坡的镇里采药人。',
+          `${NUMBERS.populationPolicy.roleCounts.gatherers} 名采药人，含常青；常青是唯一常规上柳坡的镇里采药人。`,
           [SOURCE_REFS.placeFoothillPavilion, SOURCE_REFS.placeBaishuiFerry],
         ),
       },
       {
         roleId: 'role.baishui-town.shop-hands',
         displayName: '药铺与店铺伙计',
-        count: NUMBERS.population.shopHands,
+        count: NUMBERS.populationPolicy.roleCounts.shopHands,
         descriptive: true,
         countsTowardCohort: false,
-        note: proposed('约 6 名药铺与店铺伙计；药铺认牌不认人。', [
-          SOURCE_REFS.npcPharmacyKeeper,
-        ]),
+        note: proposed(
+          `约 ${NUMBERS.populationPolicy.roleCounts.shopHands} 名药铺与店铺伙计；药铺认牌不认人。`,
+          [SOURCE_REFS.npcPharmacyKeeper],
+        ),
       },
       {
         roleId: 'role.baishui-town.dependents',
         displayName: '需照看的老幼',
-        count: NUMBERS.population.dependents,
+        count: NUMBERS.populationPolicy.roleCounts.dependents,
         descriptive: true,
         countsTowardCohort: false,
-        note: proposed('约 30 名需照看的老幼；缺药与迁出对他们影响最直接。'),
+        note: proposed(
+          `约 ${NUMBERS.populationPolicy.roleCounts.dependents} 名需照看的老幼；缺药与迁出对他们影响最直接。`,
+        ),
       },
       {
         roleId: 'role.baishui-town.other-households',

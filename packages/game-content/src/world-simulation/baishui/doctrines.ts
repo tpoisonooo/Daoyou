@@ -1,5 +1,6 @@
 import type { WorldKnowledgeRef } from '@daoyou/game-domain/world-simulation';
 import { BAISHUI_DOCTRINE_IDS } from './ids.js';
+import { BAISHUI_PROVISIONAL_PROFILE as NUMBERS } from './provisional.js';
 import { SOURCE_REFS, WORLD_ACTOR_REFS, WORLD_LOCATION_REFS } from './refs.js';
 import {
   WorldDoctrineSeedV1Schema,
@@ -23,6 +24,19 @@ function provisional(
     provenance: 'provisional' as const,
     sourceRefs: [...sourceRefs],
   };
+}
+
+function averageDays(rate: { numerator: string; denominator: number }): number {
+  return Math.floor(Number(rate.numerator) / rate.denominator);
+}
+
+function turnoverDays(
+  amount: string,
+  rate: { numerator: string; denominator: number },
+): number {
+  return Math.floor(
+    (Number(amount) * rate.denominator) / Number(rate.numerator),
+  );
 }
 
 export const WANQIAO_DOCTRINE: WorldDoctrineSeedV1 =
@@ -90,7 +104,7 @@ export const WANQIAO_DOCTRINE: WorldDoctrineSeedV1 =
         ],
       ),
       ongoingUpkeep: provisional(
-        '草木园、息心庐、百工坊、藏音阁的维护；接引阵轮值；每 7 日 4 份白节根的订单；弟子下山采买与托运的盘缠、运费。',
+        `草木园、息心庐、百工坊、藏音阁的维护；接引阵轮值；每 ${NUMBERS.pharmacy.wanqiaoOrderEveryTicks} 日 ${NUMBERS.pharmacy.wanqiaoOrderAmount} 份白节根的订单；弟子下山采买与托运的盘缠、运费。`,
         [SOURCE_REFS.sectWanqiaoLandmark, SOURCE_REFS.facilitySectArray],
       ),
       bindingObligation: proposed(
@@ -118,7 +132,8 @@ export const WANQIAO_DOCTRINE: WorldDoctrineSeedV1 =
         assetId: 'asset.wanqiao.herb-garden',
         displayName: '草木园白节根',
         ledger: 'off-screen',
-        ledgerNote: '约 2 份/周，仅用于解释“为何还要外购”，不进入三地点库存。',
+        ledgerNote:
+          '草木园每周只产少量白节根，仅用于解释“为何还要外购”，不进入三地点库存。',
         provenance: 'provisional',
         sourceRefs: [SOURCE_REFS.sectWanqiaoLandmark],
       },
@@ -135,8 +150,7 @@ export const WANQIAO_DOCTRINE: WorldDoctrineSeedV1 =
         displayName: '镇里订单',
         ledger: 'external-account',
         resourceId: 'herb.baijie-root',
-        ledgerNote:
-          '每 7 日 4 份，从药铺库存转入万窍山外部账；由执行器按外部账户结算，不得静默减库存。',
+        ledgerNote: `每 ${NUMBERS.pharmacy.wanqiaoOrderEveryTicks} 日 ${NUMBERS.pharmacy.wanqiaoOrderAmount} 份，从药铺库存转入万窍山外部账；由执行器按外部账户结算，不得静默减库存。`,
         provenance: 'provisional',
         sourceRefs: [
           SOURCE_REFS.npcPharmacyKeeper,
@@ -172,12 +186,12 @@ export const WANQIAO_DOCTRINE: WorldDoctrineSeedV1 =
       ],
     },
     initialPressures: [
-      provisional('订单已拖 2 日；药铺掌柜说“等镇上的采药人回来”。', [
-        SOURCE_REFS.storyBaishuiMedicine,
-        SOURCE_REFS.npcPharmacyKeeper,
-      ]),
       provisional(
-        '草木园本季只够自用一半；若再拖 3 日，丹房与弟子用度开始紧张。',
+        `订单已拖 ${NUMBERS.pharmacy.orderPolicy.overdueTicks} 日；药铺掌柜说“等镇上的采药人回来”。`,
+        [SOURCE_REFS.storyBaishuiMedicine, SOURCE_REFS.npcPharmacyKeeper],
+      ),
+      provisional(
+        '草木园本季只够自用一半；若再拖下去，丹房与弟子用度开始紧张。',
         [SOURCE_REFS.sectWanqiaoLandmark],
       ),
       proposed(
@@ -348,7 +362,7 @@ export const HUANGFENG_DOCTRINE: WorldDoctrineSeedV1 =
         assetId: 'asset.huangfeng.patrol-schedule',
         displayName: '巡山排班',
         ledger: 'schedule',
-        ledgerNote: '每 2 日经过接引亭或白水渡一次；具体路线与频率是提议。',
+        ledgerNote: `每 ${NUMBERS.schedulePolicy.patrol.everyTicks} 日经过接引亭或白水渡一次；具体路线与频率是提议。`,
         provenance: 'provisional',
         sourceRefs: [SOURCE_REFS.areaTaiyue],
       },
@@ -357,8 +371,7 @@ export const HUANGFENG_DOCTRINE: WorldDoctrineSeedV1 =
         displayName: '药税',
         ledger: 'external-account',
         resourceId: 'herb.baijie-root',
-        ledgerNote:
-          '抽采药量约 10%，约 1 份/日，从药铺或采药人流向黄枫谷外部账。',
+        ledgerNote: `抽采药量约 ${NUMBERS.pharmacy.huangfengTaxPercentOfHarvest}%，约 ${NUMBERS.pharmacy.huangfengTaxPerTick} 份/日，从药铺或采药人流向黄枫谷外部账。`,
         provenance: 'provisional',
         sourceRefs: [SOURCE_REFS.placeBaishuiTown],
       },
@@ -378,8 +391,7 @@ export const HUANGFENG_DOCTRINE: WorldDoctrineSeedV1 =
         displayName: '巡山货袋与没收物',
         ledger: 'actor-account',
         resourceId: 'herb.baijie-root',
-        ledgerNote:
-          '若认领常青遗藏，3 份白节根进入黄枫谷 actor/external 账户，木牌作为证据；不得静默增发。',
+        ledgerNote: `若认领常青遗藏，${NUMBERS.cachePolicy.herbQuantity} 份白节根进入黄枫谷 actor/external 账户，木牌作为证据；不得静默增发。`,
         provenance: 'provisional',
         sourceRefs: [SOURCE_REFS.placeFoothillPavilion],
       },
@@ -424,7 +436,7 @@ export const HUANGFENG_DOCTRINE: WorldDoctrineSeedV1 =
         SOURCE_REFS.npcPharmacyKeeper,
       ]),
       proposed(
-        '常青第 1 日未按时送药；巡山尚不知道原因，只知道柳坡有人跑过。',
+        `常青第 ${NUMBERS.changqi.terminalTick + 1} 日未按时送药；巡山尚不知道原因，只知道柳坡有人跑过。`,
         [SOURCE_REFS.placeFoothillPavilion],
       ),
     ],
@@ -571,7 +583,7 @@ export const BAISHUI_TOWN_POPULACE_DOCTRINE: WorldDoctrineSeedV1 =
         [SOURCE_REFS.facilityTownFerry, SOURCE_REFS.npcPharmacyKeeper],
       ),
       approachingPressure: provisional(
-        '药铺账面只够周转两日，常青断供后约 7 日见底；主苇丛被采薄、抽税；常青第 1 日未归；假灯事件后夜里没人敢过河；黄枫谷与万窍山都在加价、加租。',
+        `药铺账面只够周转 ${turnoverDays(NUMBERS.herb.stocks.pharmacy.amount, NUMBERS.pharmacy.outflowAveragePerTick)} 日，常青断供后约 ${averageDays(NUMBERS.pharmacy.deficitPolicy.afterChangqiTerminal.daysToZeroAtInitialStock)} 日见底；主苇丛被采薄、抽税；常青第 ${NUMBERS.changqi.terminalTick + 1} 日未归；假灯事件后夜里没人敢过河；黄枫谷与万窍山都在加价、加租。`,
         [
           SOURCE_REFS.npcPharmacyKeeper,
           SOURCE_REFS.placeBaishuiFerry,
@@ -658,14 +670,14 @@ export const BAISHUI_TOWN_POPULACE_DOCTRINE: WorldDoctrineSeedV1 =
     },
     initialPressures: [
       provisional(
-        '药铺白节根 18/60，账面只够周转约两日；若常青断供，缺口约 11 日见底；若巡山再收紧，约 7 日。常青应在第 1 日午后送货。',
+        `药铺白节根 ${NUMBERS.herb.stocks.pharmacy.amount}/${NUMBERS.herb.stocks.pharmacy.capacity}，账面只够周转约 ${turnoverDays(NUMBERS.herb.stocks.pharmacy.amount, NUMBERS.pharmacy.outflowAveragePerTick)} 日；若常青断供，缺口约 ${averageDays(NUMBERS.pharmacy.deficitPolicy.afterChangqiTerminal.daysToZeroAtInitialStock)} 日见底；若巡山再收紧，约 ${averageDays(NUMBERS.pharmacy.deficitPolicy.afterPatrolTightening.daysToZeroAtInitialStock)} 日。常青应在第 ${NUMBERS.changqi.terminalTick + 1} 日午后送货。`,
         [SOURCE_REFS.npcPharmacyKeeper],
       ),
       provisional('黄枫谷本月药税还差一小截；巡山在渡口查货更勤。', [
         SOURCE_REFS.facilityFerryBerth,
       ]),
       provisional(
-        '万窍山每 7 日 4 份的订单已拖 2 日；掌柜在犹豫先给镇民还是先给山里。',
+        `万窍山每 ${NUMBERS.pharmacy.wanqiaoOrderEveryTicks} 日 ${NUMBERS.pharmacy.wanqiaoOrderAmount} 份的订单已拖 ${NUMBERS.pharmacy.orderPolicy.overdueTicks} 日；掌柜在犹豫先给镇民还是先给山里。`,
         [SOURCE_REFS.sectWanqiao, SOURCE_REFS.npcPharmacyKeeper],
       ),
       provisional('假灯/散修事件后，夜里过河的人少了；船工要求加灯油、加钱。', [
@@ -673,7 +685,9 @@ export const BAISHUI_TOWN_POPULACE_DOCTRINE: WorldDoctrineSeedV1 =
       ]),
     ],
     failureModes: [
-      proposed('药铺断货，限量或停售、病人外流、人口迁出；连续 3 日进入危机。'),
+      proposed(
+        `药铺断货，限量或停售、病人外流、人口迁出；连续 ${NUMBERS.populationPolicy.zeroStockCrisisTicks} 日进入危机。`,
+      ),
       proposed('渡口停摆，镇子孤立，药价与粮价失控，采药人不敢出门。', [
         SOURCE_REFS.facilityTownFerry,
       ]),
@@ -1055,10 +1069,10 @@ export const CHANGQI_DOCTRINE: WorldDoctrineSeedV1 =
     assets: [
       {
         assetId: 'asset.changqi.herb-satchel',
-        displayName: '当日已采白节根 3 份',
+        displayName: `当日已采白节根 ${NUMBERS.changqi.dailyHarvest} 份`,
         ledger: 'actor-account',
         resourceId: 'herb.baijie-root',
-        ledgerNote: '死亡结算先扣柳坡 18→15，再把 3 份放入遗藏；不是额外掉落。',
+        ledgerNote: `死亡结算先扣柳坡 ${NUMBERS.herb.stocks.foothill.amount}→${Number(NUMBERS.herb.stocks.foothill.amount) - Number(NUMBERS.changqi.dailyHarvest)}，再把 ${NUMBERS.changqi.dailyHarvest} 份放入遗藏；不是额外掉落。`,
         provenance: 'provisional',
         sourceRefs: [SOURCE_REFS.placeFoothillPavilion],
       },
@@ -1113,7 +1127,7 @@ export const CHANGQI_DOCTRINE: WorldDoctrineSeedV1 =
     },
     initialPressures: [
       provisional(
-        '第 1 日午后应送 3 份白节根到药铺；他不出现是第一条可观察异常。',
+        `第 ${NUMBERS.changqi.terminalTick + 1} 日午后应送 ${NUMBERS.changqi.dailyHarvest} 份白节根到药铺；他不出现是第一条可观察异常。`,
         [SOURCE_REFS.npcPharmacyKeeper],
       ),
       provisional('巡山最近查得紧；柳坡湿滑；他选择躲而不是放弃货。', [
@@ -1132,7 +1146,7 @@ export const CHANGQI_DOCTRINE: WorldDoctrineSeedV1 =
         '死亡后不再出现在路线与药铺；尸体、遗藏与传闻按确定性时间线出现。',
       ),
       proposed(
-        '遗藏被玩家、镇民、巡山或万窍山先认领；物品不复制，未认领则第 5 日后衰败。',
+        `遗藏被玩家、镇民、巡山或万窍山先认领；物品不复制，未认领则第 ${NUMBERS.cachePolicy.decayAfterTicks} 日后衰败。`,
       ),
       proposed('药铺供给下降，缺口扩大；镇民与巡山相互猜疑，但不得自动定罪。'),
       proposed(
@@ -1148,7 +1162,7 @@ export const CHANGQI_DOCTRINE: WorldDoctrineSeedV1 =
     ],
     forbiddenChanges: [
       proposed('复活、刷新或重复生成遗藏。'),
-      proposed('把 3 份白节根写成额外增发。'),
+      proposed(`把 ${NUMBERS.changqi.dailyHarvest} 份白节根写成额外增发。`),
       proposed('把黄枫谷直接写成已定罪的凶手。'),
       proposed('让阿禾认领遗物。', [SOURCE_REFS.npcAhe]),
       proposed('把死亡地点移到旧泊位 reed-berth 或剧情静默区。', [
@@ -1157,7 +1171,7 @@ export const CHANGQI_DOCTRINE: WorldDoctrineSeedV1 =
     ],
     storyProtectionConstraints: [
       proposed(
-        '死亡只发生在 foothill-pavilion 的柳坡，不在 reed-berth；时间线第 1 日上午，避开第九至十一章静默窗口。',
+        `死亡只发生在 foothill-pavilion 的柳坡，不在 reed-berth；时间线第 ${NUMBERS.changqi.terminalTick + 1} 日上午，避开第九至十一章静默窗口。`,
         [
           SOURCE_REFS.placeFoothillPavilion,
           SOURCE_REFS.facilityReedBerth,

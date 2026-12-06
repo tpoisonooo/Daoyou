@@ -16,6 +16,7 @@ import {
   WorldNpcStateV1Schema,
   WorldPopulationCohortRefSchema,
   WorldPopulationCohortV1Schema,
+  WorldPositiveAmountSchema,
   WorldRelationScoresSchema,
   WorldResourceIdSchema,
   WorldResourceKindV1Schema,
@@ -25,6 +26,7 @@ import {
   WorldTickSchema,
   WorldTransitionIntentSchema,
   WorldWorldIdSchema,
+  compareWorldAmounts,
   sameWorldLocation,
 } from '@daoyou/game-domain/world-simulation';
 import { z } from 'zod';
@@ -449,6 +451,297 @@ export const WorldPopulationDynamicsV1Schema = z.strictObject({
   }),
 });
 
+export const WorldAmountPairV1Schema = z.strictObject({
+  amount: WorldAmountSchema,
+  capacity: WorldAmountSchema,
+});
+
+export const WorldProvisionalRateV1Schema = z.strictObject({
+  amount: WorldPositiveAmountSchema,
+  everyTicks: z.number().int().min(1).max(3650),
+});
+
+export const WorldProvisionalAverageV1Schema = z.strictObject({
+  numerator: WorldAmountSchema,
+  denominator: z.number().int().min(1).max(100000),
+});
+
+export const WorldProvisionalHerbInflowRoutineV1Schema = z.strictObject({
+  routineId: WorldStableIdSchema,
+  actor: WorldSeedSubjectActorRefSchema,
+  location: WorldAreaLocationRefSchema,
+  rate: WorldProvisionalRateV1Schema,
+  startsAtTick: WorldTickSchema,
+  stopsAfterNpcTerminal: WorldNpcActorRefSchema.optional(),
+  supersededByTerminalDemoId: WorldStableIdSchema.optional(),
+  note: WorldSeedStatementV1Schema,
+});
+
+export const WorldProvisionalHarvestPolicyV1Schema = z.strictObject({
+  singleHarvestMax: WorldPositiveAmountSchema,
+  maxDailyGrowthPerTick: WorldAmountSchema,
+  harvestLocations: z.array(WorldAreaLocationRefSchema).min(1).max(8),
+  recoveringThresholdPercentOfCapacity: z.number().int().min(1).max(100),
+  recoveringDurationTicks: z.number().int().min(1).max(365),
+  dormantDurationTicks: z.number().int().min(1).max(365),
+});
+
+export const WorldProvisionalHerbPolicyV1Schema = z
+  .strictObject({
+    version: z.literal(1),
+    worldMaxAmount: WorldAmountSchema,
+    harvestPolicy: WorldProvisionalHarvestPolicyV1Schema,
+    stocks: z.strictObject({
+      foothill: WorldAmountPairV1Schema,
+      ferry: WorldAmountPairV1Schema,
+      pharmacy: WorldAmountPairV1Schema,
+    }),
+    growth: z.strictObject({
+      spring: z.strictObject({
+        foothill: WorldAmountSchema,
+        ferry: WorldAmountSchema,
+      }),
+      summer: z.strictObject({
+        foothill: WorldAmountSchema,
+        ferry: WorldAmountSchema,
+      }),
+      autumn: z.strictObject({
+        foothill: WorldAmountSchema,
+        ferry: WorldAmountSchema,
+      }),
+      winter: z.strictObject({
+        foothill: WorldAmountSchema,
+        ferry: WorldAmountSchema,
+      }),
+      recovering: z.strictObject({
+        thresholdPercentOfCapacity: z.number().int().min(1).max(100),
+        durationTicks: z.number().int().min(1).max(365),
+        multiplierNumerator: z.number().int().min(1).max(10),
+        multiplierDenominator: z.number().int().min(1).max(10),
+      }),
+      dormant: z.strictObject({
+        durationTicks: z.number().int().min(1).max(365),
+        amountPerTick: z.literal('0'),
+      }),
+    }),
+  })
+  .superRefine((herb, ctx) => {
+    for (const [key, stock] of Object.entries(herb.stocks)) {
+      if (compareWorldAmounts(stock.amount, stock.capacity) > 0) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Provisional stock amount exceeds capacity',
+          path: ['stocks', key, 'amount'],
+        });
+      }
+      if (compareWorldAmounts(stock.capacity, herb.worldMaxAmount) > 0) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Provisional stock capacity exceeds the world maximum',
+          path: ['stocks', key, 'capacity'],
+        });
+      }
+    }
+    for (const [season, rates] of Object.entries({
+      spring: herb.growth.spring,
+      summer: herb.growth.summer,
+      autumn: herb.growth.autumn,
+      winter: herb.growth.winter,
+    })) {
+      for (const [place, rate] of Object.entries(rates)) {
+        if (
+          compareWorldAmounts(rate, herb.harvestPolicy.maxDailyGrowthPerTick) >
+          0
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'Growth rate exceeds the declared daily bound',
+            path: ['growth', season, place],
+          });
+        }
+      }
+    }
+    if (
+      herb.growth.recovering.multiplierNumerator >=
+      herb.growth.recovering.multiplierDenominator
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Recovering growth must reduce the seasonal rate',
+        path: ['growth', 'recovering', 'multiplierNumerator'],
+      });
+    }
+  });
+
+export const WorldProvisionalPopulationPolicyV1Schema = z.strictObject({
+  version: z.literal(1),
+  worldMaxAmount: WorldAmountSchema,
+  initialSize: WorldAmountSchema,
+  capacity: WorldAmountSchema,
+  roleCounts: z.strictObject({
+    boatWorkers: z.number().int().min(0).max(100000),
+    gatherers: z.number().int().min(0).max(100000),
+    shopHands: z.number().int().min(0).max(100000),
+    dependents: z.number().int().min(0).max(100000),
+  }),
+  births: WorldProvisionalRateV1Schema,
+  deaths: WorldProvisionalRateV1Schema,
+  migrationCheckEveryTicks: z.number().int().min(1).max(365),
+  zeroStockCrisisTicks: z.number().int().min(1).max(30),
+  crisisDepartures: WorldMutationDeltaSchema,
+  crisisDeaths: WorldMutationDeltaSchema,
+  gathererTerminalRoleDelta: z.number().int().min(-64).max(0),
+  gathererReplacement: z.strictObject({
+    afterTicks: z.number().int().min(1).max(365),
+    minimumPopulation: WorldAmountSchema,
+    supplyPerTick: WorldMutationAmountSchema,
+  }),
+});
+
+export const WorldProvisionalDeficitScenarioV1Schema = z.strictObject({
+  inflowPerTick: WorldProvisionalAverageV1Schema,
+  deficitPerTick: WorldProvisionalAverageV1Schema,
+  daysToZeroAtInitialStock: WorldProvisionalAverageV1Schema,
+});
+
+export const WorldProvisionalPharmacyPolicyV1Schema = z.strictObject({
+  version: z.literal(1),
+  resourceId: WorldResourceIdSchema,
+  residentConsumptionPerTick: WorldPositiveAmountSchema,
+  spoilagePerTick: WorldPositiveAmountSchema,
+  huangfengTaxPerTick: WorldPositiveAmountSchema,
+  huangfengTaxPercentOfHarvest: z.number().int().min(0).max(100),
+  wanqiaoOrderAmount: WorldPositiveAmountSchema,
+  wanqiaoOrderEveryTicks: z.number().int().min(1).max(3650),
+  baselineInflow: z.strictObject({
+    routines: z.array(WorldProvisionalHerbInflowRoutineV1Schema).min(1).max(8),
+    averagePerTick: WorldProvisionalAverageV1Schema,
+  }),
+  outflowAveragePerTick: WorldProvisionalAverageV1Schema,
+  baselineDeficitPerTick: WorldProvisionalAverageV1Schema,
+  deficitPolicy: z.strictObject({
+    tightWhenDeficitDaysAtOrBelow: z.number().int().min(1).max(365),
+    crisisWhenDeficitDaysAtOrBelow: z.number().int().min(1).max(365),
+    lowTurnoverWhenDaysBelow: z.number().int().min(1).max(365),
+    patrolTighteningHarvestReductionPerTick: WorldPositiveAmountSchema,
+    afterChangqiTerminal: WorldProvisionalDeficitScenarioV1Schema,
+    afterPatrolTightening: WorldProvisionalDeficitScenarioV1Schema,
+  }),
+  orderPolicy: z.strictObject({
+    overdueTicks: z.number().int().min(0).max(365),
+    priority: z.enum(['residents-first', 'wanqiao-order-first']),
+  }),
+});
+
+export const WorldProvisionalSchedulePolicyV1Schema = z.strictObject({
+  version: z.literal(1),
+  aheFerry: z.strictObject({
+    firstDueTick: WorldTickSchema,
+    everyTicks: z.number().int().min(1).max(3650),
+  }),
+  townFerry: z.strictObject({
+    firstDueTick: WorldTickSchema,
+    everyTicks: z.number().int().min(1).max(3650),
+  }),
+  patrol: z.strictObject({
+    foothillFirstDueTick: WorldTickSchema,
+    ferryFirstDueTick: WorldTickSchema,
+    everyTicks: z.number().int().min(1).max(3650),
+  }),
+  wanqiaoOrder: z.strictObject({
+    firstDueTick: WorldTickSchema,
+    everyTicks: z.number().int().min(1).max(3650),
+  }),
+  pharmacyFlows: z.strictObject({
+    firstDueTick: WorldTickSchema,
+    everyTicks: z.number().int().min(1).max(3650),
+  }),
+  populationCheck: z.strictObject({
+    firstDueTick: WorldTickSchema,
+    everyTicks: z.number().int().min(1).max(3650),
+  }),
+  searchChangqi: z.strictObject({ dueTick: WorldTickSchema }),
+  terminalDemo: z.strictObject({ dueTick: WorldTickSchema }),
+  cacheDecay: z.strictObject({ dueTick: WorldTickSchema }),
+});
+
+export const WorldProvisionalCachePolicyV1Schema = z.strictObject({
+  version: z.literal(1),
+  decayAfterTicks: z.number().int().min(1).max(365),
+  herbQuantity: WorldPositiveAmountSchema,
+  tallyQuantity: WorldPositiveAmountSchema,
+  knifeQuantity: WorldPositiveAmountSchema,
+  claimOrder: z
+    .array(
+      z.enum([
+        'player-when-present',
+        'baishui-town-populace',
+        'huangfeng',
+        'wanqiao',
+      ]),
+    )
+    .min(1)
+    .max(8),
+  aheNeverClaims: z.literal(true),
+  backpackRequired: z.literal(true),
+});
+
+export const WorldProvisionalAhePolicyV1Schema = z.strictObject({
+  version: z.literal(1),
+  meaningfulRelationCapacity: z.number().int().min(1).max(64),
+  afterDeparture: WorldRelationScoresSchema,
+  afterBaishui: WorldRelationScoresSchema,
+});
+
+export const WorldBaishuiProvisionalProfileV1Schema = z
+  .strictObject({
+    version: z.literal(1),
+    provenance: z.literal('provisional'),
+    sourceRefs: z.array(WorldKnowledgeRefSchema).min(1).max(32),
+    herb: WorldProvisionalHerbPolicyV1Schema,
+    populationPolicy: WorldProvisionalPopulationPolicyV1Schema,
+    changqi: z.strictObject({
+      dailyHarvest: WorldPositiveAmountSchema,
+      terminalTick: WorldTickSchema,
+      townPopulationAfterDeath: WorldAmountSchema,
+    }),
+    schedulePolicy: WorldProvisionalSchedulePolicyV1Schema,
+    pharmacy: WorldProvisionalPharmacyPolicyV1Schema,
+    cachePolicy: WorldProvisionalCachePolicyV1Schema,
+    ahe: WorldProvisionalAhePolicyV1Schema,
+  })
+  .superRefine((profile, ctx) => {
+    const population = profile.populationPolicy;
+    if (compareWorldAmounts(population.initialSize, population.capacity) > 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Provisional population exceeds capacity',
+        path: ['populationPolicy', 'initialSize'],
+      });
+    }
+    if (
+      compareWorldAmounts(population.capacity, population.worldMaxAmount) > 0
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Provisional population capacity exceeds the world maximum',
+        path: ['populationPolicy', 'capacity'],
+      });
+    }
+    if (
+      compareWorldAmounts(
+        population.gathererReplacement.minimumPopulation,
+        population.capacity,
+      ) > 0
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Gatherer replacement threshold exceeds population capacity',
+        path: ['populationPolicy', 'gathererReplacement', 'minimumPopulation'],
+      });
+    }
+  });
+
 export const WorldItemSeedV1Schema = z.strictObject({
   version: z.literal(1),
   itemId: WorldStableIdSchema,
@@ -830,6 +1123,7 @@ export const WorldSimulationSeedPayloadV1Schema = z.strictObject({
   locations: z.array(WorldLocationSeedV1Schema).length(3),
   flows: z.array(WorldSimulationFlowV1Schema).min(1).max(16),
   population: WorldPopulationCohortV1Schema,
+  provisionalProfile: WorldBaishuiProvisionalProfileV1Schema,
   populationDynamics: WorldPopulationDynamicsV1Schema,
   factionSeeds: z.array(WorldFactionSeedV1Schema).length(3),
   npcSeeds: z.array(WorldNpcSeedV1Schema).length(2),
@@ -888,6 +1182,42 @@ export type WorldNpcSeedV1 = z.infer<typeof WorldNpcSeedV1Schema>;
 export type WorldStoryGuardV1 = z.infer<typeof WorldStoryGuardV1Schema>;
 export type WorldSimulationSeedMetadataV1 = z.infer<
   typeof WorldSimulationSeedMetadataV1Schema
+>;
+export type WorldProvisionalRateV1 = z.infer<
+  typeof WorldProvisionalRateV1Schema
+>;
+export type WorldProvisionalAverageV1 = z.infer<
+  typeof WorldProvisionalAverageV1Schema
+>;
+export type WorldProvisionalHerbInflowRoutineV1 = z.infer<
+  typeof WorldProvisionalHerbInflowRoutineV1Schema
+>;
+export type WorldProvisionalHarvestPolicyV1 = z.infer<
+  typeof WorldProvisionalHarvestPolicyV1Schema
+>;
+export type WorldProvisionalHerbPolicyV1 = z.infer<
+  typeof WorldProvisionalHerbPolicyV1Schema
+>;
+export type WorldProvisionalPopulationPolicyV1 = z.infer<
+  typeof WorldProvisionalPopulationPolicyV1Schema
+>;
+export type WorldProvisionalDeficitScenarioV1 = z.infer<
+  typeof WorldProvisionalDeficitScenarioV1Schema
+>;
+export type WorldProvisionalPharmacyPolicyV1 = z.infer<
+  typeof WorldProvisionalPharmacyPolicyV1Schema
+>;
+export type WorldProvisionalSchedulePolicyV1 = z.infer<
+  typeof WorldProvisionalSchedulePolicyV1Schema
+>;
+export type WorldProvisionalCachePolicyV1 = z.infer<
+  typeof WorldProvisionalCachePolicyV1Schema
+>;
+export type WorldProvisionalAhePolicyV1 = z.infer<
+  typeof WorldProvisionalAhePolicyV1Schema
+>;
+export type WorldBaishuiProvisionalProfileV1 = z.infer<
+  typeof WorldBaishuiProvisionalProfileV1Schema
 >;
 export type WorldSimulationSeedPayloadV1 = z.infer<
   typeof WorldSimulationSeedPayloadV1Schema
