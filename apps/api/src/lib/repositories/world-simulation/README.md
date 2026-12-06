@@ -25,8 +25,14 @@ repositories are unsupported and can persist rows that the application readers r
 | Schedule intent | `WorldTransitionIntentSchema` |
 | Ledger account references | `WorldResourceLedgerAccountRefSchema` and canonical account keys |
 | Ledger movements and folded balances | `WorldLedgerReason` (`growth` or a transfer reason) and `WorldSimulationLedgerBalanceV1Schema` |
-| Schedule state provenance | `WorldSimulationScheduleV1Schema` (executor-created schedules require source application and world revision) |
+| Schedule state provenance | `WorldSimulationScheduleV1Schema` (seed: no application and revision 0; executor: an applied source receipt whose `toWorldRevision` equals the persisted revision) |
 
 When adding a world-simulation table or nested JSON field, add its Zod validation to the owning
 repository in the same change. Do not rely on the SQL checks as the primary parser, and do not add a
 second raw SQL write path for convenience.
+
+Schedule provenance is an application-level invariant that SQL cannot express as a cross-table
+`CHECK`: a seed schedule has no source application and creation revision 0, while an
+application-created schedule must reference a stored applied receipt whose `toWorldRevision` exactly
+equals its creation revision. Both schedule writers enforce this, and `listSchedules` revalidates
+persisted rows so malformed direct-SQL rows are rejected during state assembly.
