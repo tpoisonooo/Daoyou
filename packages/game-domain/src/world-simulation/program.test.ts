@@ -1,0 +1,398 @@
+import { describe, expect, it } from 'vitest';
+
+import { WorldMutationProgramV1Schema } from './program.js';
+
+const ferry = {
+  kind: 'area',
+  areaId: 'TN_YUE_01',
+  placeId: 'baishui-ferry',
+} as const;
+const town = {
+  kind: 'area',
+  areaId: 'TN_YUE_01',
+  placeId: 'baishui-town',
+} as const;
+const playerId = '2f0c4b7a-0d1e-4a6f-8b2c-9d3e5f607182';
+
+const herbAtFerry = { location: ferry, resourceId: 'herb.baishui' };
+const ferryHerbAccount = {
+  resourceId: 'herb.baishui',
+  account: { kind: 'location', location: ferry },
+} as const;
+const townHerbAccount = {
+  resourceId: 'herb.baishui',
+  account: { kind: 'location', location: town },
+} as const;
+const townPopulationAccount = {
+  resourceId: 'population.baishui-town',
+  account: { kind: 'location', location: town },
+} as const;
+const mintedHerbAccount = {
+  resourceId: 'herb.baishui',
+  account: { kind: 'mint' },
+} as const;
+const burnedHerbAccount = {
+  resourceId: 'herb.baishui',
+  account: { kind: 'burn' },
+} as const;
+
+const validOps = [
+  { op: 'assert.worldRevision', expectedRevision: 4 },
+  { op: 'assert.stockRevision', stock: herbAtFerry, expectedRevision: 2 },
+  { op: 'assert.stockAtLeast', stock: herbAtFerry, amount: '10' },
+  {
+    op: 'assert.cacheAvailable',
+    cacheId: 'cache.reed-boat',
+    expectedRevision: 1,
+  },
+  {
+    op: 'stock.grow',
+    stock: herbAtFerry,
+    growthRuleId: 'growth.baishui-reed',
+    amount: '100',
+  },
+  {
+    op: 'stock.transfer',
+    from: ferryHerbAccount,
+    to: townHerbAccount,
+    amount: '25',
+    reason: 'harvest',
+  },
+  {
+    op: 'population.transition',
+    cohort: {
+      cohortId: 'cohort.baishui-town',
+      actor: { kind: 'aggregate', id: 'baishui-town-populace' },
+      location: town,
+    },
+    expectedRevision: 3,
+    births: '1',
+    deaths: '0',
+    arrivals: '2',
+    departures: '0',
+  },
+  {
+    op: 'cache.create',
+    cacheId: 'cache.simulated-npc',
+    location: ferry,
+    sourceActor: { kind: 'npc', id: 'sim-npc.baishui' },
+    items: [{ itemId: 'item.herb.baishui', quantity: '3' }],
+  },
+  {
+    op: 'cache.claim',
+    cacheId: 'cache.reed-boat',
+    expectedRevision: 2,
+    claimant: { kind: 'player', id: playerId },
+  },
+  {
+    op: 'relation.upsert',
+    npc: { kind: 'npc', id: 'ahe' },
+    player: { kind: 'player', id: playerId },
+    expectedRevision: 1,
+    scores: { familiarity: 1, trust: 2, debt: 0, fear: 0 },
+    evidenceRefs: [{ source: 'story-beat', refId: 'mine-departure' }],
+  },
+  {
+    op: 'doctrine.revise',
+    npc: { kind: 'npc', id: 'ahe' },
+    revision: {
+      revisionId: 'doctrine.ahe.v2',
+      basedOnRevisionId: 'doctrine.ahe.v1',
+      doctrineRef: 'doctrine.ahe',
+      evidenceRefs: [{ source: 'observation', refId: 'obs.night-ferry' }],
+      summary: '不再接夜渡。',
+    },
+  },
+  {
+    op: 'schedule.create',
+    scheduleId: 'schedule.next-ferry',
+    dueTick: 120,
+    actor: { kind: 'faction', id: 'wanqiao' },
+    intent: {
+      summary: '安排下一班渡船',
+      rationale: '白水渡需要按时补货。',
+      knowledgeRefs: [],
+    },
+  },
+];
+
+function programWith(ops: unknown[]) {
+  return {
+    version: 1,
+    kind: 'world.mutation.program',
+    ops,
+  };
+}
+
+describe('world mutation program', () => {
+  it('parses every first-slice operation in one strict versioned program', () => {
+    const parsed = WorldMutationProgramV1Schema.parse(programWith(validOps));
+    expect(parsed.version).toBe(1);
+    expect(parsed.kind).toBe('world.mutation.program');
+    expect(parsed.ops).toHaveLength(validOps.length);
+    expect(parsed.ops.map((op) => op.op)).toEqual([
+      'assert.worldRevision',
+      'assert.stockRevision',
+      'assert.stockAtLeast',
+      'assert.cacheAvailable',
+      'stock.grow',
+      'stock.transfer',
+      'population.transition',
+      'cache.create',
+      'cache.claim',
+      'relation.upsert',
+      'doctrine.revise',
+      'schedule.create',
+    ]);
+  });
+
+  it('rejects unknown versions, unknown operations and arbitrary fields', () => {
+    for (const invalid of [
+      { ...programWith(validOps), version: 2 },
+      { ...programWith(validOps), extra: true },
+      programWith([]),
+      programWith([{ op: 'sql.execute', sql: 'DELETE FROM worlds' }]),
+      programWith([{ op: 'insert', table: 'wanjiedaoyou_cultivators' }]),
+      programWith([
+        {
+          op: 'assert.worldRevision',
+          expectedRevision: 1,
+          source: 'return true',
+        },
+      ]),
+      programWith([
+        {
+          op: 'stock.grow',
+          stock: herbAtFerry,
+          growthRuleId: 'growth.baishui-reed',
+          amount: '1',
+          field: 'amount',
+        },
+      ]),
+    ]) {
+      expect(() => WorldMutationProgramV1Schema.parse(invalid)).toThrow();
+    }
+  });
+
+  it('bounds operation count and mutation amounts', () => {
+    const assertOp = { op: 'assert.worldRevision', expectedRevision: 1 };
+    expect(() =>
+      WorldMutationProgramV1Schema.parse(
+        programWith(Array.from({ length: 65 }, () => assertOp)),
+      ),
+    ).toThrow();
+    for (const amount of ['0', '1000000000000000', '-1', '1.5']) {
+      expect(() =>
+        WorldMutationProgramV1Schema.parse(
+          programWith([
+            {
+              op: 'stock.grow',
+              stock: herbAtFerry,
+              growthRuleId: 'growth.baishui-reed',
+              amount,
+            },
+          ]),
+        ),
+      ).toThrow();
+    }
+  });
+
+  it('rejects transfers that break resource-scoped ledger account identity', () => {
+    for (const transfer of [
+      {
+        op: 'stock.transfer',
+        from: ferryHerbAccount,
+        to: townPopulationAccount,
+        amount: '1',
+        reason: 'transport',
+      },
+      {
+        op: 'stock.transfer',
+        from: ferryHerbAccount,
+        to: ferryHerbAccount,
+        amount: '1',
+        reason: 'transport',
+      },
+      {
+        op: 'stock.transfer',
+        from: burnedHerbAccount,
+        to: townHerbAccount,
+        amount: '1',
+        reason: 'upkeep',
+      },
+      {
+        op: 'stock.transfer',
+        from: ferryHerbAccount,
+        to: mintedHerbAccount,
+        amount: '1',
+        reason: 'transport',
+      },
+      {
+        op: 'stock.transfer',
+        from: mintedHerbAccount,
+        to: burnedHerbAccount,
+        amount: '1',
+        reason: 'upkeep',
+      },
+      {
+        op: 'stock.transfer',
+        from: ferryHerbAccount,
+        to: { resourceId: 'herb.baishui', account: { kind: 'vault' } },
+        amount: '1',
+        reason: 'transport',
+      },
+      {
+        op: 'stock.transfer',
+        from: ferryHerbAccount,
+        to: {
+          ...townHerbAccount,
+          account: { ...townHerbAccount.account, extra: true },
+        },
+        amount: '1',
+        reason: 'transport',
+      },
+      {
+        op: 'stock.transfer',
+        from: ferryHerbAccount,
+        to: townHerbAccount,
+        amount: '1',
+        reason: 'teleport',
+      },
+    ]) {
+      expect(() =>
+        WorldMutationProgramV1Schema.parse(programWith([transfer])),
+      ).toThrow();
+    }
+  });
+
+  it('requires a real population transition within bounds', () => {
+    const cohort = {
+      cohortId: 'cohort.baishui-town',
+      actor: { kind: 'aggregate', id: 'baishui-town-populace' },
+      location: town,
+    };
+    expect(() =>
+      WorldMutationProgramV1Schema.parse(
+        programWith([
+          {
+            op: 'population.transition',
+            cohort,
+            expectedRevision: 0,
+            births: '0',
+            deaths: '0',
+            arrivals: '0',
+            departures: '0',
+          },
+        ]),
+      ),
+    ).toThrow();
+    expect(() =>
+      WorldMutationProgramV1Schema.parse(
+        programWith([
+          {
+            op: 'population.transition',
+            cohort,
+            expectedRevision: 0,
+            births: '1000000000000000',
+            deaths: '0',
+            arrivals: '0',
+            departures: '0',
+          },
+        ]),
+      ),
+    ).toThrow();
+  });
+
+  it('rejects empty, duplicated or world-sourced cache contents', () => {
+    for (const cache of [
+      {
+        op: 'cache.create',
+        cacheId: 'cache.empty',
+        location: ferry,
+        sourceActor: { kind: 'npc', id: 'sim-npc.baishui' },
+        items: [],
+      },
+      {
+        op: 'cache.create',
+        cacheId: 'cache.duplicate',
+        location: ferry,
+        sourceActor: { kind: 'npc', id: 'sim-npc.baishui' },
+        items: [
+          { itemId: 'item.herb.baishui', quantity: '1' },
+          { itemId: 'item.herb.baishui', quantity: '2' },
+        ],
+      },
+      {
+        op: 'cache.create',
+        cacheId: 'cache.world',
+        location: ferry,
+        sourceActor: { kind: 'world', id: 'world.main' },
+        items: [{ itemId: 'item.herb.baishui', quantity: '1' }],
+      },
+      {
+        op: 'cache.claim',
+        cacheId: 'cache.world',
+        expectedRevision: 0,
+        claimant: { kind: 'world', id: 'world.main' },
+      },
+    ]) {
+      expect(() =>
+        WorldMutationProgramV1Schema.parse(programWith([cache])),
+      ).toThrow();
+    }
+  });
+
+  it('rejects relation and doctrine references without bounded evidence', () => {
+    for (const op of [
+      {
+        op: 'relation.upsert',
+        npc: { kind: 'npc', id: 'ahe' },
+        player: { kind: 'player', id: playerId },
+        expectedRevision: 0,
+        scores: { familiarity: 0, trust: 0, debt: 0, fear: 1_000_001 },
+        evidenceRefs: [],
+      },
+      {
+        op: 'doctrine.revise',
+        npc: { kind: 'npc', id: 'ahe' },
+        revision: {
+          revisionId: 'doctrine.ahe.v2',
+          basedOnRevisionId: 'doctrine.ahe.v2',
+          doctrineRef: 'doctrine.ahe',
+          evidenceRefs: [],
+          summary: '无据变更。',
+        },
+      },
+    ]) {
+      expect(() =>
+        WorldMutationProgramV1Schema.parse(programWith([op])),
+      ).toThrow();
+    }
+  });
+
+  it('rejects invalid schedule and assertion revisions', () => {
+    for (const op of [
+      {
+        op: 'schedule.create',
+        scheduleId: 'schedule.next-ferry',
+        dueTick: -1,
+        actor: { kind: 'faction', id: 'wanqiao' },
+        intent: { summary: '安排', rationale: '理由', knowledgeRefs: [] },
+      },
+      {
+        op: 'assert.stockRevision',
+        stock: herbAtFerry,
+        expectedRevision: -1,
+      },
+      {
+        op: 'assert.cacheAvailable',
+        cacheId: 'cache.reed-boat',
+        expectedRevision: 1.5,
+      },
+    ]) {
+      expect(() =>
+        WorldMutationProgramV1Schema.parse(programWith([op])),
+      ).toThrow();
+    }
+  });
+});

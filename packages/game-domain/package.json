@@ -74,6 +74,7 @@
     "./tasks": "./dist/public/tasks.js",
     "./tower": "./dist/public/tower.js",
     "./wild": "./dist/public/wild.js",
+    "./world-simulation": "./dist/public/world-simulation.js",
     "./world/map": "./dist/world/map.js"
   },
   "files": [
