@@ -55,6 +55,13 @@ export const WorldSimulationSnapshotV1Schema = z
           path: ['stocks', index, 'worldId'],
         });
       }
+      if (stock.lastSettledTick > snapshot.world.tick) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Stock settlement cannot be newer than the world tick',
+          path: ['stocks', index, 'lastSettledTick'],
+        });
+      }
       const key = worldStockKey(stock.stock);
       if (stockKeys.has(key)) {
         ctx.addIssue({

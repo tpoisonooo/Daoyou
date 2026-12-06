@@ -509,6 +509,14 @@ function refineTransitionRecordSnapshot(
           path: ['application', 'applied', 'fromWorldRevision'],
         });
       }
+      if (verdict.decidedAtWorldRevision !== applied.fromWorldRevision) {
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'An applied transition must start at the verdict decision revision',
+          path: ['verdict', 'decidedAtWorldRevision'],
+        });
+      }
       if (applied.toWorldRevision > snapshot.currentWorldRevision) {
         ctx.addIssue({
           code: 'custom',
@@ -605,6 +613,17 @@ export type WorldTransitionRecordSnapshotV1 = z.infer<
   typeof WorldTransitionRecordSnapshotV1Schema
 >;
 
+function assertWorldTransitionProgramSize(
+  program: unknown,
+  label: string,
+): void {
+  assertWorldSimulationPayloadSize(
+    program,
+    WORLD_SIMULATION_MAX_PROGRAM_WIRE_BYTES,
+    label,
+  );
+}
+
 export function parseWorldTransitionProposalSubmission(
   input: unknown,
 ): WorldTransitionProposalSubmissionV1 {
@@ -628,9 +647,8 @@ export function parseWorldTransitionVerdictRecord(
 ): WorldTransitionVerdictRecordV1 {
   const record = WorldTransitionVerdictRecordV1Schema.parse(input);
   if (record.verdict.adjudicatedProgram !== undefined) {
-    assertWorldSimulationPayloadSize(
+    assertWorldTransitionProgramSize(
       record.verdict.adjudicatedProgram,
-      WORLD_SIMULATION_MAX_PROGRAM_WIRE_BYTES,
       'World transition adjudicated program',
     );
   }
@@ -646,5 +664,16 @@ export function parseWorldTransitionApplicationReceipt(
 export function parseWorldTransitionRecordSnapshot(
   input: unknown,
 ): WorldTransitionRecordSnapshotV1 {
-  return WorldTransitionRecordSnapshotV1Schema.parse(input);
+  const snapshot = WorldTransitionRecordSnapshotV1Schema.parse(input);
+  assertWorldTransitionProgramSize(
+    snapshot.proposal.originalProgram,
+    'World transition snapshot original program',
+  );
+  if (snapshot.verdict?.verdict.adjudicatedProgram !== undefined) {
+    assertWorldTransitionProgramSize(
+      snapshot.verdict.verdict.adjudicatedProgram,
+      'World transition snapshot adjudicated program',
+    );
+  }
+  return snapshot;
 }

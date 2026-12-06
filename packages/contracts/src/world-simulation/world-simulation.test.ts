@@ -79,6 +79,27 @@ const revisedProgram = {
   ],
 };
 
+function makeOversizedProgram(opCount = 23) {
+  return {
+    version: 1,
+    kind: 'world.mutation.program',
+    ops: Array.from({ length: opCount }, (_, index) => ({
+      op: 'schedule.create' as const,
+      scheduleId: `schedule.oversized.${index}`,
+      dueTick: 120 + index,
+      actor: { kind: 'faction' as const, id: 'wanqiao' },
+      intent: {
+        summary: '长'.repeat(500),
+        rationale: '因'.repeat(2000),
+        knowledgeRefs: Array.from({ length: 32 }, (_, refIndex) => ({
+          source: 'observation' as const,
+          refId: `obs.${index}.${refIndex}.${'x'.repeat(80)}`,
+        })),
+      },
+    })),
+  };
+}
+
 const proposal = {
   version: 1,
   kind: 'world.transition.proposed',
@@ -586,24 +607,7 @@ describe('world transition verdict records', () => {
   });
 
   it('rejects an adjudicated program just over the 256 KiB wire bound', () => {
-    const adjudicatedProgram = {
-      version: 1,
-      kind: 'world.mutation.program',
-      ops: Array.from({ length: 23 }, (_, index) => ({
-        op: 'schedule.create' as const,
-        scheduleId: `schedule.oversized.${index}`,
-        dueTick: 120 + index,
-        actor: { kind: 'faction' as const, id: 'wanqiao' },
-        intent: {
-          summary: '长'.repeat(500),
-          rationale: '因'.repeat(2000),
-          knowledgeRefs: Array.from({ length: 32 }, (_, refIndex) => ({
-            source: 'observation' as const,
-            refId: `obs.${index}.${refIndex}.${'x'.repeat(80)}`,
-          })),
-        },
-      })),
-    };
+    const adjudicatedProgram = makeOversizedProgram();
     const record = {
       ...revisedVerdictRecord,
       verdict: {
@@ -853,6 +857,13 @@ describe('world simulation read snapshots', () => {
     }
   });
 
+  it('rejects a stock settled after the world tick', () => {
+    expectSchemaFailure(WorldSimulationSnapshotV1Schema, {
+      ...worldSnapshot,
+      stocks: [{ ...stock, lastSettledTick: 102 }],
+    });
+  });
+
   it('reads revised and approved verdicts with aligned receipts', () => {
     const revised = parseWorldTransitionRecordSnapshot(transitionSnapshot);
     expect(revised.proposal.originalProgramHash).toBe(ORIGINAL_HASH);
@@ -883,6 +894,64 @@ describe('world simulation read snapshots', () => {
         applied: { ...applied, tick: 102 },
       },
     });
+  });
+
+  it('rejects nested programs just over the 256 KiB wire bound', () => {
+    const oversizedProgram = makeOversizedProgram();
+    const oversizedProposal = {
+      ...transitionSnapshot,
+      proposal: { ...proposal, originalProgram: oversizedProgram },
+    };
+    const oversizedAdjudication = {
+      ...transitionSnapshot,
+      verdict: {
+        ...revisedVerdictRecord,
+        verdict: {
+          ...revisedVerdict,
+          adjudicatedProgram: oversizedProgram,
+          adjudicatedProgramHash: REVISED_HASH,
+        },
+      },
+    };
+
+    expect(
+      WorldTransitionRecordSnapshotV1Schema.safeParse(oversizedProposal)
+        .success,
+    ).toBe(true);
+    expect(() => parseWorldTransitionRecordSnapshot(oversizedProposal)).toThrow(
+      /exceeds the 262144 byte limit/,
+    );
+    expect(
+      WorldTransitionRecordSnapshotV1Schema.safeParse(oversizedAdjudication)
+        .success,
+    ).toBe(true);
+    expect(() =>
+      parseWorldTransitionRecordSnapshot(oversizedAdjudication),
+    ).toThrow(/exceeds the 262144 byte limit/);
+  });
+
+  it('rejects an applied receipt decided at a later revision than its start', () => {
+    expectSchemaFailure(WorldTransitionRecordSnapshotV1Schema, {
+      ...transitionSnapshot,
+      verdict: {
+        ...revisedVerdictRecord,
+        decidedAtWorldRevision: 6,
+      },
+    });
+  });
+
+  it('allows a stale receipt when the verdict was decided after the proposal base', () => {
+    const snapshot = parseWorldTransitionRecordSnapshot({
+      ...transitionSnapshot,
+      verdict: {
+        ...revisedVerdictRecord,
+        decidedAtWorldRevision: 6,
+      },
+      application: staleReceipt,
+    });
+
+    expect(snapshot.application?.status).toBe('stale');
+    expect(snapshot.verdict?.decidedAtWorldRevision).toBe(6);
   });
 
   it('rejects proposal, hash, verdict and revision identity drift', () => {
