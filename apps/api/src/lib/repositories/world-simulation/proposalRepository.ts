@@ -1,0 +1,341 @@
+import {
+  WorldTransitionProposalV1Schema,
+  WorldTransitionVerdictV1Schema,
+  type WorldTransitionProposalV1,
+  type WorldTransitionVerdictV1,
+} from '@daoyou/game-domain/world-simulation';
+import type {
+  DbExecutor,
+  DbTransaction,
+} from '@server/lib/drizzle/db.js';
+import {
+  worldSimulationProposals,
+  worldSimulationVerdicts,
+} from '@server/lib/drizzle/schema.js';
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNull,
+  lt,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm';
+import {
+  worldActorKeyOf,
+  worldRevisionFromDb,
+  worldRevisionToDb,
+  worldTickFromDb,
+  worldTickToDb,
+} from './codec.js';
+import {
+  WorldSimulationConflictError,
+  WorldSimulationNotFoundError,
+  isWorldSimulationUniqueViolation,
+} from './errors.js';
+
+type ProposalRow = typeof worldSimulationProposals.$inferSelect;
+type VerdictRow = typeof worldSimulationVerdicts.$inferSelect;
+
+export interface ClaimedWorldProposal {
+  proposal: WorldTransitionProposalV1;
+  claimedBy: string;
+  leaseUntil: Date;
+  attempts: number;
+}
+
+function toProposal(row: ProposalRow): WorldTransitionProposalV1 {
+  return WorldTransitionProposalV1Schema.parse({
+    version: row.modelVersion,
+    kind: 'world.transition.proposed',
+    proposalId: row.proposalId,
+    worldId: row.worldId,
+    tick: worldTickFromDb(row.tick),
+    baseWorldRevision: worldRevisionFromDb(row.baseWorldRevision),
+    actor: row.actor,
+    intent: row.intent,
+    originalProgram: row.originalProgram,
+    originalProgramHash: row.originalProgramHash,
+    idempotencyKey: row.idempotencyKey,
+    createdAt: row.createdAt.toISOString(),
+  });
+}
+
+function toVerdict(row: VerdictRow): WorldTransitionVerdictV1 {
+  return WorldTransitionVerdictV1Schema.parse({
+    version: row.modelVersion,
+    kind: 'world.transition.verdict',
+    verdictId: row.verdictId,
+    proposalId: row.proposalId,
+    worldId: row.worldId,
+    originalProgramHash: row.originalProgramHash,
+    decision: row.decision,
+    rationale: row.rationale,
+    changes: row.changes,
+    ...(row.adjudicatedProgram
+      ? { adjudicatedProgram: row.adjudicatedProgram }
+      : {}),
+    ...(row.adjudicatedProgramHash
+      ? { adjudicatedProgramHash: row.adjudicatedProgramHash }
+      : {}),
+  });
+}
+
+export async function getProposal(
+  executor: DbExecutor,
+  proposalId: string,
+): Promise<WorldTransitionProposalV1 | null> {
+  const [row] = await executor
+    .select()
+    .from(worldSimulationProposals)
+    .where(eq(worldSimulationProposals.proposalId, proposalId))
+    .limit(1);
+  return row ? toProposal(row) : null;
+}
+
+/**
+ * Idempotent proposal insert keyed by (worldId, idempotencyKey). Re-submitting
+ * the same proposal returns the stored row; any content drift is a conflict.
+ */
+export async function insertProposalIdempotent(
+  executor: DbExecutor,
+  proposal: WorldTransitionProposalV1,
+): Promise<{
+  created: boolean;
+  proposal: WorldTransitionProposalV1;
+}> {
+  const parsed = WorldTransitionProposalV1Schema.parse(proposal);
+  if (parsed.actor.kind === 'world') {
+    throw new Error('The world actor cannot submit transition proposals');
+  }
+  const actor = parsed.actor;
+  const [inserted] = await executor
+    .insert(worldSimulationProposals)
+    .values({
+      proposalId: parsed.proposalId,
+      worldId: parsed.worldId,
+      tick: worldTickToDb(parsed.tick),
+      baseWorldRevision: worldRevisionToDb(parsed.baseWorldRevision),
+      actorKind: actor.kind,
+      actorId: actor.id,
+      actorKey: worldActorKeyOf(actor),
+      actor,
+      intent: parsed.intent,
+      originalProgram: parsed.originalProgram,
+      originalProgramHash: parsed.originalProgramHash,
+      idempotencyKey: parsed.idempotencyKey,
+      modelVersion: parsed.version,
+      createdAt: new Date(parsed.createdAt),
+    })
+    .onConflictDoNothing()
+    .returning();
+  if (inserted) return { created: true, proposal: toProposal(inserted) };
+
+  const [existingRow] = await executor
+    .select()
+    .from(worldSimulationProposals)
+    .where(
+      and(
+        eq(worldSimulationProposals.worldId, parsed.worldId),
+        eq(worldSimulationProposals.idempotencyKey, parsed.idempotencyKey),
+      ),
+    )
+    .limit(1);
+  if (existingRow) {
+    if (
+      existingRow.proposalId !== parsed.proposalId ||
+      existingRow.originalProgramHash !== parsed.originalProgramHash
+    ) {
+      throw new WorldSimulationConflictError(
+        'proposal idempotency key',
+        `${parsed.worldId}/${parsed.idempotencyKey}`,
+        'the key is already bound to a different proposal',
+      );
+    }
+    return { created: false, proposal: toProposal(existingRow) };
+  }
+
+  const duplicateId = await getProposal(executor, parsed.proposalId);
+  if (duplicateId) {
+    throw new WorldSimulationConflictError(
+      'proposal',
+      parsed.proposalId,
+      'the proposal id exists under a different idempotency key',
+    );
+  }
+  throw new Error('Proposal insert was ignored without an existing row');
+}
+
+/**
+ * Claim up to `limit` adjudication-pending proposals with row locks that are
+ * released at transaction end. The persisted lease prevents a second worker
+ * from picking the proposal up while the LLM adjudicates outside the tx.
+ */
+export async function claimProposalsForAdjudication(
+  tx: DbTransaction,
+  input: {
+    worldId: string;
+    claimedBy: string;
+    limit: number;
+    leaseMs: number;
+    now?: Date;
+  },
+): Promise<ClaimedWorldProposal[]> {
+  if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 64) {
+    throw new Error('Proposal claim limit must be between 1 and 64');
+  }
+  if (!Number.isFinite(input.leaseMs) || input.leaseMs <= 0) {
+    throw new Error('Proposal claim lease must be positive');
+  }
+  const now = input.now ?? new Date();
+  const leaseUntil = new Date(now.getTime() + input.leaseMs);
+  const candidates = await tx
+    .select({ proposalId: worldSimulationProposals.proposalId })
+    .from(worldSimulationProposals)
+    .where(
+      and(
+        eq(worldSimulationProposals.worldId, input.worldId),
+        notExists(
+          tx
+            .select({ one: sql`1` })
+            .from(worldSimulationVerdicts)
+            .where(
+              eq(
+                worldSimulationVerdicts.proposalId,
+                worldSimulationProposals.proposalId,
+              ),
+            ),
+        ),
+        or(
+          isNull(worldSimulationProposals.adjudicationLeaseUntil),
+          lt(worldSimulationProposals.adjudicationLeaseUntil, now),
+        ),
+      ),
+    )
+    .orderBy(
+      asc(worldSimulationProposals.createdAt),
+      asc(worldSimulationProposals.proposalId),
+    )
+    .limit(input.limit)
+    .for('update', { skipLocked: true });
+  if (candidates.length === 0) return [];
+
+  const rows = await tx
+    .update(worldSimulationProposals)
+    .set({
+      adjudicationClaimedBy: input.claimedBy,
+      adjudicationClaimedAt: now,
+      adjudicationLeaseUntil: leaseUntil,
+      adjudicationAttempts: sql`${worldSimulationProposals.adjudicationAttempts} + 1`,
+    })
+    .where(
+      inArray(
+        worldSimulationProposals.proposalId,
+        candidates.map((candidate) => candidate.proposalId),
+      ),
+    )
+    .returning();
+  return rows.map((row) => ({
+    proposal: toProposal(row),
+    claimedBy: input.claimedBy,
+    leaseUntil,
+    attempts: row.adjudicationAttempts,
+  }));
+}
+
+export async function getVerdictForProposal(
+  executor: DbExecutor,
+  proposalId: string,
+): Promise<WorldTransitionVerdictV1 | null> {
+  const [row] = await executor
+    .select()
+    .from(worldSimulationVerdicts)
+    .where(eq(worldSimulationVerdicts.proposalId, proposalId))
+    .limit(1);
+  return row ? toVerdict(row) : null;
+}
+
+/**
+ * Persist exactly one verdict per proposal. An executable verdict must bind
+ * the proposal's original hash and its own adjudicated program hash.
+ */
+export async function insertVerdictIdempotent(
+  tx: DbTransaction,
+  verdict: WorldTransitionVerdictV1,
+): Promise<{ created: boolean; verdict: WorldTransitionVerdictV1 }> {
+  const parsed = WorldTransitionVerdictV1Schema.parse(verdict);
+  const proposal = await getProposal(tx, parsed.proposalId);
+  if (!proposal) {
+    throw new WorldSimulationNotFoundError('proposal', parsed.proposalId);
+  }
+  if (proposal.worldId !== parsed.worldId) {
+    throw new WorldSimulationConflictError(
+      'verdict',
+      parsed.verdictId,
+      'proposal belongs to a different world',
+    );
+  }
+  if (proposal.originalProgramHash !== parsed.originalProgramHash) {
+    throw new WorldSimulationConflictError(
+      'verdict',
+      parsed.verdictId,
+      'verdict originalProgramHash does not match the stored proposal',
+    );
+  }
+
+  try {
+    const [inserted] = await tx
+      .insert(worldSimulationVerdicts)
+      .values({
+        verdictId: parsed.verdictId,
+        proposalId: parsed.proposalId,
+        worldId: parsed.worldId,
+        originalProgramHash: parsed.originalProgramHash,
+        decision: parsed.decision,
+        rationale: parsed.rationale,
+        changes: parsed.changes,
+        adjudicatedProgram: parsed.adjudicatedProgram ?? null,
+        adjudicatedProgramHash: parsed.adjudicatedProgramHash ?? null,
+        modelVersion: parsed.version,
+      })
+      .onConflictDoNothing({
+        target: worldSimulationVerdicts.proposalId,
+      })
+      .returning();
+    if (inserted) {
+      await tx
+        .update(worldSimulationProposals)
+        .set({
+          adjudicationClaimedBy: null,
+          adjudicationClaimedAt: null,
+          adjudicationLeaseUntil: null,
+        })
+        .where(eq(worldSimulationProposals.proposalId, parsed.proposalId));
+      return { created: true, verdict: toVerdict(inserted) };
+    }
+  } catch (error) {
+    if (isWorldSimulationUniqueViolation(error)) {
+      throw new WorldSimulationConflictError(
+        'verdict',
+        parsed.verdictId,
+        'the adjudicated program hash is already bound to another verdict',
+      );
+    }
+    throw error;
+  }
+
+  const existing = await getVerdictForProposal(tx, parsed.proposalId);
+  if (!existing) {
+    throw new Error('Verdict insert was ignored without an existing row');
+  }
+  if (existing.verdictId !== parsed.verdictId) {
+    throw new WorldSimulationConflictError(
+      'verdict',
+      parsed.proposalId,
+      'the proposal already has a different verdict',
+    );
+  }
+  return { created: false, verdict: existing };
+}
