@@ -10,6 +10,7 @@ import {
 } from '@daoyou/game-domain/world-simulation';
 import type { DbExecutor, DbTransaction } from '@server/lib/drizzle/db.js';
 import { worldSimulationSchedules } from '@server/lib/drizzle/schema.js';
+import { randomUUID } from 'crypto';
 import {
   and,
   asc,
@@ -53,6 +54,7 @@ export interface WorldScheduleRow {
   sourceWorldRevision: number | null;
   claimedBy: string | null;
   leaseUntil: Date | null;
+  leaseToken: string | null;
   completedAt: Date | null;
 }
 
@@ -60,6 +62,7 @@ export interface ClaimedWorldSchedule {
   schedule: WorldScheduleRow;
   claimedBy: string;
   leaseUntil: Date;
+  leaseToken: string;
 }
 
 type ScheduleRow = typeof worldSimulationSchedules.$inferSelect;
@@ -79,6 +82,7 @@ function toSchedule(row: ScheduleRow): WorldScheduleRow {
         : worldRevisionFromDb(row.sourceWorldRevision),
     claimedBy: row.claimedBy ?? null,
     leaseUntil: row.leaseUntil ?? null,
+    leaseToken: row.leaseToken ?? null,
     completedAt: row.completedAt ?? null,
   };
 }
@@ -146,7 +150,9 @@ export async function insertScheduleIfAbsent(
     existing.dueTick !== dueTick ||
     worldActorKeyOf(existing.actor) !== actorKey ||
     canonicalizeWorldSimulationJson(existing.intent) !==
-      canonicalizeWorldSimulationJson(intent)
+      canonicalizeWorldSimulationJson(intent) ||
+    existing.sourceApplicationId !== (input.sourceApplicationId ?? null) ||
+    existing.sourceWorldRevision !== (input.sourceWorldRevision ?? null)
   ) {
     throw new WorldSimulationConflictError(
       'schedule',
@@ -204,6 +210,7 @@ export async function claimDueSchedules(
     .for('update', { skipLocked: true });
   if (candidates.length === 0) return [];
 
+  const leaseToken = randomUUID();
   const rows = await tx
     .update(worldSimulationSchedules)
     .set({
@@ -211,12 +218,26 @@ export async function claimDueSchedules(
       claimedBy: input.claimedBy,
       claimedAt: now,
       leaseUntil,
+      leaseToken,
       updatedAt: now,
     })
     .where(
-      inArray(
-        worldSimulationSchedules.scheduleId,
-        candidates.map((candidate) => candidate.scheduleId),
+      and(
+        eq(worldSimulationSchedules.worldId, input.worldId),
+        inArray(
+          worldSimulationSchedules.scheduleId,
+          candidates.map((candidate) => candidate.scheduleId),
+        ),
+        or(
+          and(
+            eq(worldSimulationSchedules.status, 'pending'),
+            isNull(worldSimulationSchedules.leaseUntil),
+          ),
+          and(
+            eq(worldSimulationSchedules.status, 'claimed'),
+            lt(worldSimulationSchedules.leaseUntil, now),
+          ),
+        ),
       ),
     )
     .returning();
@@ -224,6 +245,7 @@ export async function claimDueSchedules(
     schedule: toSchedule(row),
     claimedBy: input.claimedBy,
     leaseUntil,
+    leaseToken,
   }));
 }
 
@@ -232,6 +254,8 @@ export async function completeSchedule(
   input: {
     worldId: string;
     scheduleId: string;
+    claimedBy: string;
+    leaseToken: string;
     completedAt?: Date;
   },
 ): Promise<WorldScheduleRow | null> {
@@ -240,6 +264,10 @@ export async function completeSchedule(
     .update(worldSimulationSchedules)
     .set({
       status: 'completed',
+      claimedBy: null,
+      claimedAt: null,
+      leaseUntil: null,
+      leaseToken: null,
       completedAt,
       updatedAt: completedAt,
     })
@@ -247,7 +275,9 @@ export async function completeSchedule(
       and(
         eq(worldSimulationSchedules.worldId, input.worldId),
         eq(worldSimulationSchedules.scheduleId, input.scheduleId),
-        inArray(worldSimulationSchedules.status, ['pending', 'claimed']),
+        eq(worldSimulationSchedules.status, 'claimed'),
+        eq(worldSimulationSchedules.claimedBy, input.claimedBy),
+        eq(worldSimulationSchedules.leaseToken, input.leaseToken),
       ),
     )
     .returning();
@@ -256,19 +286,31 @@ export async function completeSchedule(
 
 export async function cancelSchedule(
   tx: DbTransaction,
-  input: { worldId: string; scheduleId: string },
+  input: {
+    worldId: string;
+    scheduleId: string;
+    claimedBy: string;
+    leaseToken: string;
+  },
 ): Promise<WorldScheduleRow | null> {
   const [row] = await tx
     .update(worldSimulationSchedules)
     .set({
       status: 'cancelled',
+      claimedBy: null,
+      claimedAt: null,
+      leaseUntil: null,
+      leaseToken: null,
+      completedAt: null,
       updatedAt: new Date(),
     })
     .where(
       and(
         eq(worldSimulationSchedules.worldId, input.worldId),
         eq(worldSimulationSchedules.scheduleId, input.scheduleId),
-        inArray(worldSimulationSchedules.status, ['pending', 'claimed']),
+        eq(worldSimulationSchedules.status, 'claimed'),
+        eq(worldSimulationSchedules.claimedBy, input.claimedBy),
+        eq(worldSimulationSchedules.leaseToken, input.leaseToken),
       ),
     )
     .returning();

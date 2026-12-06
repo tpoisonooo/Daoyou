@@ -448,8 +448,9 @@ export async function lockNpcPlayerRelation(
 }
 
 /**
- * Create-or-CAS relation update. A new relation starts at revision 0; updates
- * increment the stored revision and require the caller's expected revision.
+ * Create-or-CAS relation update. A new relation starts at revision 1 to match
+ * the merged rules reducer; updates increment the revision and require the
+ * caller's expected revision.
  */
 export async function upsertNpcPlayerRelationCas(
   tx: DbTransaction,
@@ -482,7 +483,7 @@ export async function upsertNpcPlayerRelationCas(
         trust: scores.trust,
         debt: scores.debt,
         fear: scores.fear,
-        revision: 0n,
+        revision: 1n,
         evidenceRefs,
       })
       .onConflictDoNothing({

@@ -45,6 +45,14 @@ function cohortPredicate(worldId: string, cohort: WorldPopulationCohortRef) {
   return and(
     eq(worldSimulationPopulationCohorts.worldId, worldId),
     eq(worldSimulationPopulationCohorts.cohortId, cohort.cohortId),
+    eq(
+      worldSimulationPopulationCohorts.actorKey,
+      worldActorKeyOf(cohort.actor),
+    ),
+    eq(
+      worldSimulationPopulationCohorts.locationKey,
+      worldLocationKeyOf(cohort.location),
+    ),
   );
 }
 

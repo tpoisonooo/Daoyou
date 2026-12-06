@@ -1,6 +1,7 @@
 import {
   WorldTransitionProposalV1Schema,
   WorldTransitionVerdictV1Schema,
+  canonicalizeWorldSimulationJson,
   type WorldTransitionProposalV1,
   type WorldTransitionVerdictV1,
 } from '@daoyou/game-domain/world-simulation';
@@ -44,6 +45,13 @@ export interface ClaimedWorldProposal {
   claimedBy: string;
   leaseUntil: Date;
   attempts: number;
+}
+
+function canonicalProposal(proposal: WorldTransitionProposalV1): string {
+  return canonicalizeWorldSimulationJson({
+    ...proposal,
+    createdAt: new Date(proposal.createdAt).toISOString(),
+  });
 }
 
 function toProposal(row: ProposalRow): WorldTransitionProposalV1 {
@@ -144,17 +152,15 @@ export async function insertProposalIdempotent(
     )
     .limit(1);
   if (existingRow) {
-    if (
-      existingRow.proposalId !== parsed.proposalId ||
-      existingRow.originalProgramHash !== parsed.originalProgramHash
-    ) {
+    const existing = toProposal(existingRow);
+    if (canonicalProposal(existing) !== canonicalProposal(parsed)) {
       throw new WorldSimulationConflictError(
         'proposal idempotency key',
         `${parsed.worldId}/${parsed.idempotencyKey}`,
-        'the key is already bound to a different proposal',
+        'the key is already bound to a different proposal payload',
       );
     }
-    return { created: false, proposal: toProposal(existingRow) };
+    return { created: false, proposal: existing };
   }
 
   const duplicateId = await getProposal(executor, parsed.proposalId);
@@ -330,11 +336,14 @@ export async function insertVerdictIdempotent(
   if (!existing) {
     throw new Error('Verdict insert was ignored without an existing row');
   }
-  if (existing.verdictId !== parsed.verdictId) {
+  if (
+    canonicalizeWorldSimulationJson(existing) !==
+    canonicalizeWorldSimulationJson(parsed)
+  ) {
     throw new WorldSimulationConflictError(
       'verdict',
       parsed.proposalId,
-      'the proposal already has a different verdict',
+      'the proposal already has a different verdict payload',
     );
   }
   return { created: false, verdict: existing };

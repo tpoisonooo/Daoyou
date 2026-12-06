@@ -32,11 +32,12 @@ import {
   type WorldLedgerMovement,
   type WorldStockTransferReason,
 } from './ledgerRepository.js';
+import { getProposal } from './proposalRepository.js';
 import { getWorldState } from './worldStateRepository.js';
 
 export interface WorldReceiptLedgerMovement {
   factIndex: number;
-  entryId?: string;
+  entryId: string;
   resourceId: string;
   from: WorldResourceLedgerAccountRef;
   to: WorldResourceLedgerAccountRef;
@@ -117,12 +118,10 @@ function assertReceiptFacts(input: WorldTransitionReceiptInput) {
       throw new Error('A fact can only produce one ledger transfer');
     }
     movementFactIndices.add(movement.factIndex);
-    if (movement.entryId) {
-      if (movementEntryIds.has(movement.entryId)) {
-        throw new Error('Ledger movement entry ids must be unique');
-      }
-      movementEntryIds.add(movement.entryId);
+    if (movementEntryIds.has(movement.entryId)) {
+      throw new Error('Ledger movement entry ids must be unique');
     }
+    movementEntryIds.add(movement.entryId);
   }
   input.facts.forEach((fact, factIndex) => {
     if (fact.kind !== 'stock.transferred') return;
@@ -145,7 +144,7 @@ function assertReceiptFacts(input: WorldTransitionReceiptInput) {
 }
 
 /**
- * Record the durable receipt, compact facts and double-entry ledger for an
+ * Record the durable receipt, compact facts and ledger movements for an
  * applied transition. The caller must already hold the world row lock and have
  * advanced the world to `toWorldRevision` in this transaction.
  */
@@ -159,10 +158,7 @@ export async function recordWorldTransitionReceipt(
 }> {
   assertReceiptFacts(input);
   const facts = input.facts.map((fact) => WorldFactV1Schema.parse(fact));
-  const preparedMovements = input.ledgerTransfers.map((movement) => ({
-    ...movement,
-    entryId: movement.entryId ?? randomUUID(),
-  }));
+  const preparedMovements = input.ledgerTransfers;
   const ledgerRefs: WorldLedgerRef[] = preparedMovements.map((movement) => ({
     entryId: movement.entryId,
   }));
@@ -180,6 +176,35 @@ export async function recordWorldTransitionReceipt(
     facts,
     ledgerRefs,
   });
+
+  const [replayRow] = await tx
+    .select()
+    .from(worldSimulationApplications)
+    .where(
+      and(
+        eq(worldSimulationApplications.worldId, input.worldId),
+        eq(worldSimulationApplications.proposalId, input.proposalId),
+      ),
+    )
+    .limit(1);
+  if (replayRow) {
+    const existing = toAppliedTransition(replayRow);
+    if (
+      canonicalizeWorldSimulationJson(existing) !==
+      canonicalizeWorldSimulationJson(applied)
+    ) {
+      throw new WorldSimulationConflictError(
+        'application receipt',
+        `${input.worldId}/${input.proposalId}`,
+        'stored receipt differs from the requested transition',
+      );
+    }
+    return {
+      created: false,
+      applicationId: replayRow.applicationId,
+      applied: existing,
+    };
+  }
 
   const [verdict] = await tx
     .select()
@@ -202,6 +227,34 @@ export async function recordWorldTransitionReceipt(
       'verdict identity does not match the applied transition',
     );
   }
+  const proposal = await getProposal(tx, input.proposalId);
+  if (!proposal) {
+    throw new WorldSimulationNotFoundError('proposal', input.proposalId);
+  }
+  if (
+    proposal.worldId !== input.worldId ||
+    proposal.originalProgramHash !== input.originalProgramHash
+  ) {
+    throw new WorldSimulationConflictError(
+      'application receipt',
+      `${input.worldId}/${input.proposalId}`,
+      'proposal identity does not match the applied transition',
+    );
+  }
+  if (input.fromWorldRevision !== proposal.baseWorldRevision) {
+    throw new WorldSimulationConflictError(
+      'application receipt',
+      `${input.worldId}/${input.proposalId}`,
+      'receipt must start at the proposal base world revision',
+    );
+  }
+  if (input.tick < proposal.tick) {
+    throw new WorldSimulationConflictError(
+      'application receipt',
+      `${input.worldId}/${input.proposalId}`,
+      'receipt tick precedes the proposal tick',
+    );
+  }
   const world = await getWorldState(tx, input.worldId);
   if (!world) {
     throw new WorldSimulationNotFoundError('world', input.worldId);
@@ -211,6 +264,13 @@ export async function recordWorldTransitionReceipt(
       'application receipt',
       `${input.worldId}/${input.proposalId}`,
       'world revision has not advanced to the receipt revision',
+    );
+  }
+  if (input.tick > world.tick) {
+    throw new WorldSimulationConflictError(
+      'application receipt',
+      `${input.worldId}/${input.proposalId}`,
+      'receipt tick is ahead of the current world tick',
     );
   }
 
@@ -259,13 +319,9 @@ export async function recordWorldTransitionReceipt(
       );
     }
     const existing = toAppliedTransition(existingRow);
-    const { ledgerRefs: existingLedgerRefs, ...existingCore } = existing;
-    void existingLedgerRefs;
-    const { ledgerRefs: requestedLedgerRefs, ...requestedCore } = applied;
-    void requestedLedgerRefs;
     if (
-      canonicalizeWorldSimulationJson(existingCore) !==
-      canonicalizeWorldSimulationJson(requestedCore)
+      canonicalizeWorldSimulationJson(existing) !==
+      canonicalizeWorldSimulationJson(applied)
     ) {
       throw new WorldSimulationConflictError(
         'application receipt',
