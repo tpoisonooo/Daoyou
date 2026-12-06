@@ -116,6 +116,7 @@
     "./tower/host": "./dist/tower/host.js",
     "./transfer": "./dist/transfer/policy.js",
     "./wanderer": "./dist/public/wanderer.js",
+    "./world-simulation": "./dist/public/world-simulation.js",
     "./world/atlas": "./dist/public/world/atlas.js",
     "./world/dungeon": "./dist/world/dungeon.js",
     "./world/market": "./dist/world/marketConfig.js",

@@ -1,0 +1,803 @@
+import { describe, expect, it } from 'vitest';
+
+import type {
+  WorldActorRef,
+  WorldMutationProgramV1,
+  WorldProgramHash,
+} from '@daoyou/game-domain/world-simulation';
+
+import type { WorldSimulationRejectionCode } from './rejections.js';
+import {
+  HERB,
+  POPULATION,
+  SAND,
+  TEST_WORLD_ID,
+  actors,
+  cacheId,
+  evidence,
+  ferry,
+  foothill,
+  herbItem,
+  knifeItem,
+  makeCatalog,
+  makeProgram,
+  makeStoryProtection,
+  programHash,
+  tallyItem,
+  testHasher,
+  town,
+} from './test-helpers.js';
+import {
+  WORLD_SIMULATION_BUDGETS_V1,
+  validateWorldSimulationProgram,
+  type WorldSimulationBudgetsV1,
+  type WorldSimulationProgramValidation,
+} from './validate.js';
+
+function validate(input: {
+  actor: WorldActorRef;
+  program: unknown;
+  catalog?: unknown;
+  programHash?: WorldProgramHash;
+  hasher?: typeof testHasher;
+  budgets?: WorldSimulationBudgetsV1;
+}): WorldSimulationProgramValidation {
+  return validateWorldSimulationProgram({
+    worldId: TEST_WORLD_ID,
+    actor: input.actor,
+    program: input.program,
+    catalog: input.catalog ?? makeCatalog(),
+    ...(input.programHash === undefined
+      ? {}
+      : { programHash: input.programHash }),
+    ...(input.hasher === undefined ? {} : { hasher: input.hasher }),
+    ...(input.budgets === undefined ? {} : { budgets: input.budgets }),
+  });
+}
+
+function expectRejection(
+  result: WorldSimulationProgramValidation,
+  code: WorldSimulationRejectionCode,
+): void {
+  expect(result.ok).toBe(false);
+  if (result.ok) throw new Error('Expected validation to fail');
+  expect(result.rejection.code).toBe(code);
+}
+
+const herbAtFoothill = { location: foothill, resourceId: HERB } as const;
+const herbAtFerry = { location: ferry, resourceId: HERB } as const;
+const wanqiaoHerb = {
+  resourceId: HERB,
+  account: { kind: 'actor', actor: actors.wanqiao },
+} as const;
+const huangfengHerb = {
+  resourceId: HERB,
+  account: { kind: 'actor', actor: actors.huangfeng },
+} as const;
+const playerHerb = {
+  resourceId: HERB,
+  account: { kind: 'actor', actor: actors.player },
+} as const;
+const aheHerb = {
+  resourceId: HERB,
+  account: { kind: 'actor', actor: actors.ahe },
+} as const;
+const foothillHerb = {
+  resourceId: HERB,
+  account: { kind: 'location', location: foothill },
+} as const;
+const ferryHerb = {
+  resourceId: HERB,
+  account: { kind: 'location', location: ferry },
+} as const;
+const townHerb = {
+  resourceId: HERB,
+  account: { kind: 'location', location: town },
+} as const;
+const sandAccount = {
+  resourceId: SAND,
+  account: { kind: 'actor', actor: actors.wanqiao },
+} as const;
+const herbBurn = { resourceId: HERB, account: { kind: 'burn' } } as const;
+const sandBurn = { resourceId: SAND, account: { kind: 'burn' } } as const;
+const herbMint = { resourceId: HERB, account: { kind: 'mint' } } as const;
+const populationAccount = {
+  resourceId: POPULATION,
+  account: { kind: 'actor', actor: actors.wanqiao },
+} as const;
+
+const changqiItems = [
+  { itemId: herbItem, quantity: '3' },
+  { itemId: tallyItem, quantity: '1' },
+  { itemId: knifeItem, quantity: '1' },
+];
+
+function rawProgram(ops: unknown[]) {
+  return { version: 1, kind: 'world.mutation.program', ops };
+}
+
+function transfer(
+  from: unknown,
+  to: unknown,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    op: 'stock.transfer',
+    from,
+    to,
+    amount: '1',
+    reason: 'harvest',
+    ...overrides,
+  };
+}
+
+function cacheCreate(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'cache.create',
+    cacheId,
+    location: foothill,
+    sourceActor: actors.changqi,
+    items: changqiItems,
+    ...overrides,
+  };
+}
+
+function cacheClaim(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'cache.claim',
+    cacheId,
+    expectedRevision: 0,
+    claimant: actors.player,
+    ...overrides,
+  };
+}
+
+function relationUpsert(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'relation.upsert',
+    npc: actors.ahe,
+    player: actors.player,
+    expectedRevision: 0,
+    scores: { familiarity: 10, trust: 5, debt: 0, fear: 0 },
+    evidenceRefs: [evidence.storyBeatMineBaishui],
+    ...overrides,
+  };
+}
+
+function doctrineRevise(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'doctrine.revise',
+    npc: actors.ahe,
+    revision: {
+      revisionId: 'doctrine.ahe.v2',
+      basedOnRevisionId: 'doctrine.ahe.v1',
+      doctrineRef: 'doctrine.ahe',
+      evidenceRefs: [evidence.aheDeath],
+      summary: '夜渡不再接。',
+    },
+    ...overrides,
+  };
+}
+
+function scheduleCreate(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'schedule.create',
+    scheduleId: 'schedule.find-changqi',
+    dueTick: 120,
+    actor: actors.wanqiao,
+    intent: {
+      summary: '派人沿柳坡找人。',
+      rationale: '常七没有按时送药。',
+      knowledgeRefs: [evidence.wanqiaoPatrol],
+    },
+    ...overrides,
+  };
+}
+
+function populationTransition(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'population.transition',
+    cohort: {
+      cohortId: 'baishui-town.residents',
+      actor: actors.populace,
+      location: town,
+    },
+    expectedRevision: 4,
+    births: '1',
+    deaths: '0',
+    arrivals: '0',
+    departures: '0',
+    ...overrides,
+  };
+}
+
+describe('static world mutation validation', () => {
+  it('accepts a valid first-slice operation mix', () => {
+    const cases: Array<[WorldActorRef, WorldMutationProgramV1]> = [
+      [actors.wanqiao, makeProgram([transfer(foothillHerb, wanqiaoHerb)])],
+      [actors.player, makeProgram([cacheClaim()])],
+      [actors.populace, makeProgram([populationTransition()])],
+      [actors.ahe, makeProgram([relationUpsert()])],
+      [actors.ahe, makeProgram([doctrineRevise()])],
+      [actors.wanqiao, makeProgram([scheduleCreate()])],
+      [
+        actors.world,
+        makeProgram([
+          { op: 'assert.worldRevision', expectedRevision: 7 },
+          {
+            op: 'stock.grow',
+            stock: herbAtFoothill,
+            growthRuleId: 'growth.baijie-root.spring.foothill',
+            amount: '2',
+          },
+          transfer(foothillHerb, wanqiaoHerb, { reason: 'harvest' }),
+          populationTransition(),
+          cacheCreate(),
+          cacheClaim(),
+          relationUpsert(),
+          doctrineRevise(),
+          scheduleCreate(),
+        ]),
+      ],
+    ];
+    for (const [actor, program] of cases) {
+      const result = validate({ actor, program });
+      if (!result.ok) {
+        throw new Error(
+          `${actor.kind}:${actor.id}: ${result.rejection.message}`,
+        );
+      }
+      expect(result.program.ops.length).toBe(program.ops.length);
+    }
+  });
+
+  it('rejects malformed or unknown programs', () => {
+    const invalidPrograms: unknown[] = [
+      { version: 1, kind: 'world.mutation.program', ops: [] },
+      {
+        version: 1,
+        kind: 'world.mutation.program',
+        ops: [{ op: 'stock.set', amount: '1' }],
+      },
+      {
+        version: 1,
+        kind: 'world.mutation.program',
+        ops: [{ op: 'assert.worldRevision', expectedRevision: 7, extra: true }],
+      },
+      rawProgram([transfer(foothillHerb, wanqiaoHerb, { amount: '0' })]),
+      rawProgram(
+        Array.from({ length: 65 }, () => ({
+          op: 'assert.worldRevision',
+          expectedRevision: 7,
+        })),
+      ),
+    ];
+    for (const program of invalidPrograms) {
+      expectRejection(
+        validate({ actor: actors.world, program }),
+        'invalid_program',
+      );
+    }
+  });
+
+  it('rejects same-account, mismatched-resource and mint-to-burn endpoints in the IR', () => {
+    const invalid = [
+      transfer(foothillHerb, foothillHerb),
+      transfer(foothillHerb, sandAccount),
+      transfer(herbMint, herbBurn),
+      transfer(herbBurn, foothillHerb),
+      transfer(foothillHerb, herbMint),
+    ];
+    for (const op of invalid) {
+      expectRejection(
+        validate({ actor: actors.world, program: rawProgram([op]) }),
+        'invalid_program',
+      );
+    }
+  });
+
+  it('rejects actor authority violations', () => {
+    const cases: Array<[WorldActorRef, unknown, WorldSimulationRejectionCode]> =
+      [
+        [
+          actors.player,
+          makeProgram([transfer(ferryHerb, playerHerb)]),
+          'unauthorized_actor',
+        ],
+        [
+          actors.wanqiao,
+          makeProgram([
+            {
+              op: 'stock.grow',
+              stock: herbAtFoothill,
+              growthRuleId: 'growth.baijie-root.spring.foothill',
+              amount: '2',
+            },
+          ]),
+          'unauthorized_actor',
+        ],
+        [
+          actors.player,
+          makeProgram([populationTransition()]),
+          'unauthorized_actor',
+        ],
+        [actors.player, makeProgram([relationUpsert()]), 'unauthorized_actor'],
+        [actors.player, makeProgram([scheduleCreate()]), 'unauthorized_actor'],
+        [actors.wanqiao, makeProgram([cacheCreate()]), 'unauthorized_actor'],
+        [
+          actors.player,
+          makeProgram([cacheClaim({ claimant: actors.wanqiao })]),
+          'unauthorized_actor',
+        ],
+        [
+          actors.ahe,
+          makeProgram([doctrineRevise({ npc: actors.changqi })]),
+          'unauthorized_actor',
+        ],
+        [
+          { kind: 'npc', id: 'ghost' } as const,
+          makeProgram([relationUpsert()]),
+          'unknown_actor',
+        ],
+      ];
+    for (const [actor, program, code] of cases) {
+      expectRejection(validate({ actor, program }), code);
+    }
+  });
+
+  it('rejects unknown resources, locations, items and closed ledger accounts', () => {
+    const cases: Array<[WorldActorRef, unknown, WorldSimulationRejectionCode]> =
+      [
+        [
+          actors.wanqiao,
+          rawProgram([
+            transfer(
+              {
+                resourceId: 'stone.spirit',
+                account: { kind: 'location', location: foothill },
+              },
+              {
+                resourceId: 'stone.spirit',
+                account: { kind: 'actor', actor: actors.wanqiao },
+              },
+            ),
+          ]),
+          'unknown_resource',
+        ],
+        [
+          actors.world,
+          rawProgram([
+            transfer(
+              {
+                resourceId: HERB,
+                account: {
+                  kind: 'location',
+                  location: {
+                    kind: 'area',
+                    areaId: 'TN_YUE_01',
+                    placeId: 'reed-berth',
+                  },
+                },
+              },
+              wanqiaoHerb,
+            ),
+          ]),
+          'unknown_location',
+        ],
+        [
+          actors.wanqiao,
+          makeProgram([
+            transfer(foothillHerb, {
+              resourceId: HERB,
+              account: { kind: 'external', externalId: 'external.unknown' },
+            }),
+          ]),
+          'unknown_ledger_account',
+        ],
+        [
+          actors.wanqiao,
+          makeProgram([
+            transfer(foothillHerb, {
+              resourceId: HERB,
+              account: { kind: 'escrow', escrowId: 'escrow.unknown' },
+            }),
+          ]),
+          'unknown_ledger_account',
+        ],
+        [
+          actors.wanqiao,
+          makeProgram([
+            transfer(foothillHerb, {
+              resourceId: HERB,
+              account: {
+                kind: 'actor',
+                actor: { kind: 'faction', id: 'ghost' },
+              },
+            }),
+          ]),
+          'unknown_ledger_account',
+        ],
+        [
+          actors.changqi,
+          makeProgram([
+            cacheCreate({ items: [{ itemId: 'item.unknown', quantity: '1' }] }),
+          ]),
+          'unknown_item',
+        ],
+        [
+          actors.ahe,
+          makeProgram([
+            relationUpsert({
+              player: {
+                kind: 'player',
+                id: '99999999-9999-4999-8999-999999999999',
+              },
+            }),
+          ]),
+          'unknown_actor',
+        ],
+      ];
+    for (const [actor, program, code] of cases) {
+      expectRejection(validate({ actor, program }), code);
+    }
+  });
+
+  it('rejects mint sources, non-destructible burn targets and disallowed reasons', () => {
+    const cases: Array<[WorldActorRef, unknown, WorldSimulationRejectionCode]> =
+      [
+        [
+          actors.world,
+          makeProgram([transfer(herbMint, wanqiaoHerb)]),
+          'mint_source_forbidden',
+        ],
+        [
+          actors.wanqiao,
+          makeProgram([transfer(sandAccount, sandBurn, { reason: 'upkeep' })]),
+          'resource_not_destructible',
+        ],
+        [
+          actors.wanqiao,
+          makeProgram([
+            transfer(foothillHerb, wanqiaoHerb, { reason: 'construction' }),
+          ]),
+          'transfer_reason_not_allowed',
+        ],
+        [
+          actors.wanqiao,
+          rawProgram([
+            transfer(populationAccount, {
+              resourceId: POPULATION,
+              account: { kind: 'actor', actor: actors.huangfeng },
+            }),
+          ]),
+          'resource_not_transferable',
+        ],
+      ];
+    for (const [actor, program, code] of cases) {
+      expectRejection(validate({ actor, program }), code);
+    }
+  });
+
+  it('rejects invalid growth rules and caps', () => {
+    const cases: Array<[unknown, WorldSimulationRejectionCode]> = [
+      [
+        {
+          op: 'stock.grow',
+          stock: herbAtFoothill,
+          growthRuleId: 'growth.unknown',
+          amount: '2',
+        },
+        'growth_rule_mismatch',
+      ],
+      [
+        {
+          op: 'stock.grow',
+          stock: herbAtFerry,
+          growthRuleId: 'growth.baijie-root.spring.foothill',
+          amount: '2',
+        },
+        'growth_rule_mismatch',
+      ],
+      [
+        {
+          op: 'stock.grow',
+          stock: herbAtFoothill,
+          growthRuleId: 'growth.baijie-root.dormant.foothill',
+          amount: '1',
+        },
+        'growth_rule_empty',
+      ],
+      [
+        {
+          op: 'stock.grow',
+          stock: herbAtFoothill,
+          growthRuleId: 'growth.baijie-root.spring.foothill',
+          amount: '31',
+        },
+        'growth_rule_mismatch',
+      ],
+      [
+        {
+          op: 'stock.grow',
+          stock: { location: foothill, resourceId: SAND },
+          growthRuleId: 'growth.baijie-root.spring.foothill',
+          amount: '1',
+        },
+        'resource_not_growth_capable',
+      ],
+    ];
+    for (const [op, code] of cases) {
+      expectRejection(
+        validate({ actor: actors.world, program: makeProgram([op]) }),
+        code,
+      );
+    }
+  });
+
+  it('enforces operation, per-resource and cache-item budgets', () => {
+    const nineCaches = Array.from({ length: 9 }, (_, index) =>
+      cacheCreate({
+        cacheId: `cache.budget.${index}`,
+        sourceActor: actors.wanqiao,
+      }),
+    );
+    expectRejection(
+      validate({
+        actor: actors.wanqiao,
+        program: makeProgram(nineCaches),
+      }),
+      'budget_exceeded',
+    );
+
+    const twoTransfers = makeProgram([
+      transfer(foothillHerb, wanqiaoHerb, { amount: '4' }),
+      transfer(foothillHerb, wanqiaoHerb, { amount: '4' }),
+    ]);
+    expectRejection(
+      validate({
+        actor: actors.wanqiao,
+        program: twoTransfers,
+        budgets: {
+          ...WORLD_SIMULATION_BUDGETS_V1,
+          maxResourceDeltaPerProgram: '5',
+        },
+      }),
+      'budget_exceeded',
+    );
+
+    expectRejection(
+      validate({
+        actor: actors.wanqiao,
+        program: twoTransfers,
+        budgets: {
+          ...WORLD_SIMULATION_BUDGETS_V1,
+          maxOpsPerKind: {
+            ...WORLD_SIMULATION_BUDGETS_V1.maxOpsPerKind,
+            'stock.transfer': 1,
+          },
+        },
+      }),
+      'budget_exceeded',
+    );
+
+    expectRejection(
+      validate({
+        actor: actors.changqi,
+        program: makeProgram([cacheCreate()]),
+        budgets: {
+          ...WORLD_SIMULATION_BUDGETS_V1,
+          maxCacheItemsPerProgram: 2,
+        },
+      }),
+      'budget_exceeded',
+    );
+
+    expectRejection(
+      validate({
+        actor: actors.wanqiao,
+        program: makeProgram([transfer(foothillHerb, wanqiaoHerb)]),
+        budgets: {
+          ...WORLD_SIMULATION_BUDGETS_V1,
+          maxResourceDeltaPerProgram: 'not-an-amount' as never,
+        },
+      }),
+      'invalid_validation_input',
+    );
+  });
+
+  it('enforces story protection for protected actors and silent locations', () => {
+    const silentCatalog = makeCatalog({
+      storyProtection: makeStoryProtection({ silentLocations: [ferry, town] }),
+    });
+    const cases: Array<
+      [WorldActorRef, unknown, WorldSimulationRejectionCode, unknown?]
+    > = [
+      [
+        actors.ahe,
+        makeProgram([cacheCreate({ sourceActor: actors.ahe })]),
+        'story_protected_actor',
+      ],
+      [
+        actors.ahe,
+        makeProgram([cacheClaim({ claimant: actors.ahe })]),
+        'story_protected_actor',
+      ],
+      [
+        actors.world,
+        makeProgram([transfer(aheHerb, wanqiaoHerb, { reason: 'trade' })]),
+        'story_protected_actor',
+      ],
+      [
+        actors.huangfeng,
+        makeProgram([transfer(ferryHerb, huangfengHerb)]),
+        'silent_location',
+        silentCatalog,
+      ],
+      [
+        actors.huangfeng,
+        makeProgram([
+          cacheCreate({ location: ferry, sourceActor: actors.huangfeng }),
+        ]),
+        'silent_location',
+        silentCatalog,
+      ],
+      [
+        actors.populace,
+        makeProgram([populationTransition()]),
+        'silent_location',
+        silentCatalog,
+      ],
+    ];
+    for (const [actor, program, code, catalog] of cases) {
+      expectRejection(validate({ actor, program, catalog }), code);
+    }
+
+    const voluntary = validate({
+      actor: actors.ahe,
+      program: makeProgram([
+        transfer(aheHerb, wanqiaoHerb, { reason: 'trade' }),
+      ]),
+    });
+    expect(voluntary.ok).toBe(true);
+  });
+
+  it('rejects evidence the actor cannot know and decisions used as evidence', () => {
+    const unknownEvidence = [
+      { source: 'observation', refId: 'obs.never-seen' },
+    ];
+    const cases: Array<[WorldActorRef, unknown, WorldSimulationRejectionCode]> =
+      [
+        [
+          actors.ahe,
+          makeProgram([relationUpsert({ evidenceRefs: unknownEvidence })]),
+          'evidence_unknown',
+        ],
+        [
+          actors.ahe,
+          makeProgram([
+            relationUpsert({
+              evidenceRefs: [{ source: 'proposal', refId: 'proposal.001' }],
+            }),
+          ]),
+          'evidence_invalid_source',
+        ],
+        [
+          actors.ahe,
+          makeProgram([
+            relationUpsert({
+              evidenceRefs: [
+                evidence.storyBeatMineBaishui,
+                evidence.storyBeatMineBaishui,
+              ],
+            }),
+          ]),
+          'evidence_duplicate',
+        ],
+        [
+          actors.ahe,
+          makeProgram([
+            doctrineRevise({
+              revision: {
+                revisionId: 'doctrine.ahe.v2',
+                basedOnRevisionId: 'doctrine.ahe.v1',
+                doctrineRef: 'doctrine.ahe',
+                evidenceRefs: unknownEvidence,
+                summary: '无根据的修订。',
+              },
+            }),
+          ]),
+          'evidence_unknown',
+        ],
+        [
+          actors.wanqiao,
+          makeProgram([
+            scheduleCreate({
+              intent: {
+                summary: '无根据的日程。',
+                rationale: '不知道。',
+                knowledgeRefs: [
+                  { source: 'observation', refId: 'obs.unknown' },
+                ],
+              },
+            }),
+          ]),
+          'evidence_unknown',
+        ],
+      ];
+    for (const [actor, program, code] of cases) {
+      expectRejection(validate({ actor, program }), code);
+    }
+  });
+
+  it('verifies a supplied program hash with the host hasher', () => {
+    const program = makeProgram([transfer(foothillHerb, wanqiaoHerb)]);
+    const hash = programHash(program);
+    expect(
+      validate({
+        actor: actors.wanqiao,
+        program,
+        programHash: hash,
+        hasher: testHasher,
+      }).ok,
+    ).toBe(true);
+    expectRejection(
+      validate({
+        actor: actors.wanqiao,
+        program,
+        programHash: `sha256:${'f'.repeat(64)}`,
+        hasher: testHasher,
+      }),
+      'hash_mismatch',
+    );
+    expectRejection(
+      validate({ actor: actors.wanqiao, program, programHash: hash }),
+      'invalid_validation_input',
+    );
+  });
+
+  it('rejects inconsistent catalogs', () => {
+    const badCatalog = makeCatalog({
+      growthRules: [
+        {
+          version: 1,
+          growthRuleId: 'growth.bad',
+          resourceId: HERB,
+          location: { kind: 'area', areaId: 'TN_YUE_01', placeId: 'nowhere' },
+          amountPerWorldDay: '1',
+          maxAmountPerApplication: '1',
+        },
+      ],
+    });
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([
+          { op: 'assert.worldRevision', expectedRevision: 7 },
+        ]),
+        catalog: badCatalog,
+      }),
+      'invalid_catalog',
+    );
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([
+          { op: 'assert.worldRevision', expectedRevision: 7 },
+        ]),
+        catalog: makeCatalog({
+          storyProtection: makeStoryProtection({
+            protectedActors: [{ kind: 'npc', id: 'ghost' }],
+          }),
+        }),
+      }),
+      'invalid_catalog',
+    );
+  });
+
+  it('is deterministic for identical programs', () => {
+    const program = makeProgram([populationTransition()]);
+    const left = validate({ actor: actors.populace, program });
+    const right = validate({ actor: actors.populace, program });
+    expect(left).toEqual(right);
+  });
+});

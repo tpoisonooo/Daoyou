@@ -1,0 +1,120 @@
+import {
+  sameWorldActor,
+  worldActorKey,
+  worldLocationKey,
+  type WorldActorRef,
+  type WorldMutationOperation,
+} from '@daoyou/game-domain/world-simulation';
+
+import type { WorldSimulationCatalogIndex } from './catalog.js';
+import {
+  createWorldSimulationRejection,
+  type WorldSimulationRejection,
+} from './rejections.js';
+
+function isSilentLocation(
+  location: Parameters<typeof worldLocationKey>[0],
+  catalogIndex: WorldSimulationCatalogIndex,
+): boolean {
+  return catalogIndex.silentLocationKeys.has(worldLocationKey(location));
+}
+
+function isProtectedActor(
+  actor: WorldActorRef,
+  catalogIndex: WorldSimulationCatalogIndex,
+): boolean {
+  return catalogIndex.protectedActorKeys.has(worldActorKey(actor));
+}
+
+/**
+ * Story protection is a server-side refusal, never a clamped value. The host
+ * supplies the currently protected actors and silent locations; an empty guard
+ * means no active story window.
+ */
+export function checkWorldStoryProtection(input: {
+  op: WorldMutationOperation;
+  opIndex: number;
+  proposer: WorldActorRef;
+  catalogIndex: WorldSimulationCatalogIndex;
+}): WorldSimulationRejection | null {
+  const { op, opIndex, proposer, catalogIndex } = input;
+  const context = { opIndex, op: op.op };
+
+  switch (op.op) {
+    case 'cache.create':
+      if (isProtectedActor(op.sourceActor, catalogIndex)) {
+        return createWorldSimulationRejection(
+          'validation',
+          'story_protected_actor',
+          'A story-protected actor cannot source a cache',
+          context,
+        );
+      }
+      if (isSilentLocation(op.location, catalogIndex)) {
+        return createWorldSimulationRejection(
+          'validation',
+          'silent_location',
+          'A cache cannot be created inside a silent story location',
+          context,
+        );
+      }
+      return null;
+    case 'cache.claim':
+      if (catalogIndex.nonClaimantActorKeys.has(worldActorKey(op.claimant))) {
+        return createWorldSimulationRejection(
+          'validation',
+          'story_protected_actor',
+          'This actor is not allowed to claim caches',
+          context,
+        );
+      }
+      return null;
+    case 'stock.transfer':
+      if (
+        (op.from.account.kind === 'location' &&
+          isSilentLocation(op.from.account.location, catalogIndex)) ||
+        (op.to.account.kind === 'location' &&
+          isSilentLocation(op.to.account.location, catalogIndex))
+      ) {
+        return createWorldSimulationRejection(
+          'validation',
+          'silent_location',
+          'Stock cannot move through a silent story location',
+          context,
+        );
+      }
+      if (
+        op.from.account.kind === 'actor' &&
+        isProtectedActor(op.from.account.actor, catalogIndex) &&
+        !sameWorldActor(op.from.account.actor, proposer)
+      ) {
+        return createWorldSimulationRejection(
+          'validation',
+          'story_protected_actor',
+          'Another actor cannot debit a story-protected actor',
+          context,
+        );
+      }
+      return null;
+    case 'population.transition':
+      if (isSilentLocation(op.cohort.location, catalogIndex)) {
+        return createWorldSimulationRejection(
+          'validation',
+          'silent_location',
+          'Population transitions cannot occur in a silent story location',
+          context,
+        );
+      }
+      return null;
+    case 'stock.grow':
+      return null;
+    case 'assert.worldRevision':
+    case 'assert.stockRevision':
+    case 'assert.stockAtLeast':
+    case 'assert.cacheAvailable':
+    case 'relation.upsert':
+    case 'doctrine.revise':
+    case 'schedule.create':
+      return null;
+  }
+}
