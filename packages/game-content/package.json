@@ -105,7 +105,8 @@
     "./story/gifts": "./dist/story/gifts.js",
     "./tower": "./dist/public/tower.js",
     "./world/dungeon": "./dist/world/dungeon.js",
-    "./world/map": "./dist/public/world/map.js"
+    "./world/map": "./dist/public/world/map.js",
+    "./world-simulation": "./dist/public/world-simulation.js"
   },
   "files": [
     "dist"
