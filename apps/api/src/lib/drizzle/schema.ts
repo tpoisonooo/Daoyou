@@ -3065,6 +3065,13 @@ export const friendTradeSeats = pgTable('wanjiedaoyou_friend_trade_seats', {
 // ===== 世界模拟：SIM-DATA-V1 =====
 // 世界 revision、库存、提案、裁决、执行回执与账本均为永久记录；玩家/角色/认证表不参与外键级联。
 // 金额使用 bigint 保存，应用层以十进制字符串与领域模型互转，避免 JavaScript 精度丢失。
+//
+// WRITER BOUNDARY: apps/api/src/lib/repositories/world-simulation/** is the only supported writer for
+// these tables. It parses every nested JSON family with the owning domain/contract Zod schema before
+// insert/update (see the README in that directory). The CHECK constraints below are defense-in-depth
+// for top-level identities, enums, revisions, hashes and array element discriminators; they are not a
+// second implementation of the strict nested schemas. Direct SQL writes outside those repositories are
+// unsupported and can produce rows that the application readers reject.
 
 export const worldSimulationWorlds = pgTable(
   'wanjiedaoyou_world_simulation_worlds',
@@ -3322,7 +3329,7 @@ export const worldSimulationNpcPlayerRelations = pgTable(
     ),
     check(
       'world_simulation_npc_relation_evidence_valid',
-      sql`CASE WHEN jsonb_typeof(${table.evidenceRefs}) = 'array' THEN jsonb_array_length(${table.evidenceRefs}) BETWEEN 1 AND 16 ELSE false END IS TRUE`,
+      sql`CASE WHEN jsonb_typeof(${table.evidenceRefs}) = 'array' THEN jsonb_array_length(${table.evidenceRefs}) BETWEEN 1 AND 16 AND NOT jsonb_path_exists(${table.evidenceRefs}, '$[*] ? (@.type() != "object" || !exists(@.source) || !exists(@.refId))') ELSE false END IS TRUE`,
     ),
     index('world_simulation_npc_relation_player_idx').on(
       table.worldId,
@@ -3363,7 +3370,7 @@ export const worldSimulationDoctrineRevisions = pgTable(
     ),
     check(
       'world_simulation_doctrine_evidence_valid',
-      sql`CASE WHEN jsonb_typeof(${table.evidenceRefs}) = 'array' THEN jsonb_array_length(${table.evidenceRefs}) BETWEEN 1 AND 16 ELSE false END IS TRUE`,
+      sql`CASE WHEN jsonb_typeof(${table.evidenceRefs}) = 'array' THEN jsonb_array_length(${table.evidenceRefs}) BETWEEN 1 AND 16 AND NOT jsonb_path_exists(${table.evidenceRefs}, '$[*] ? (@.type() != "object" || !exists(@.source) || !exists(@.refId))') ELSE false END IS TRUE`,
     ),
     check(
       'world_simulation_doctrine_summary_valid',
@@ -3535,7 +3542,7 @@ export const worldSimulationCaches = pgTable(
     ),
     check(
       'world_simulation_cache_items_valid',
-      sql`CASE WHEN jsonb_typeof(${table.items}) = 'array' THEN jsonb_array_length(${table.items}) BETWEEN 1 AND 64 ELSE false END IS TRUE`,
+      sql`CASE WHEN jsonb_typeof(${table.items}) = 'array' THEN jsonb_array_length(${table.items}) BETWEEN 1 AND 64 AND NOT jsonb_path_exists(${table.items}, '$[*] ? (@.type() != "object" || !exists(@.itemId) || !exists(@.quantity))') ELSE false END IS TRUE`,
     ),
     check(
       'world_simulation_cache_location_json_valid',
@@ -3619,8 +3626,12 @@ export const worldSimulationProposals = pgTable(
       sql`${table.idempotencyKey} ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'`,
     ),
     check(
+      'world_simulation_proposal_intent_valid',
+      sql`(jsonb_typeof(${table.intent}) = 'object' AND char_length(${table.intent}->>'summary') BETWEEN 1 AND 500 AND char_length(${table.intent}->>'rationale') BETWEEN 1 AND 2000 AND jsonb_typeof(${table.intent}->'knowledgeRefs') = 'array' AND NOT jsonb_path_exists(${table.intent}->'knowledgeRefs', '$[*] ? (@.type() != "object" || !exists(@.source) || !exists(@.refId))')) IS TRUE`,
+    ),
+    check(
       'world_simulation_proposal_program_valid',
-      sql`CASE WHEN jsonb_typeof(${table.originalProgram}) = 'object' AND jsonb_typeof(${table.originalProgram}->'ops') = 'array' THEN (${table.originalProgram}->>'version') = '1' AND (${table.originalProgram}->>'kind') = 'world.mutation.program' AND jsonb_array_length(${table.originalProgram}->'ops') BETWEEN 1 AND 64 ELSE false END IS TRUE`,
+      sql`CASE WHEN jsonb_typeof(${table.originalProgram}) = 'object' AND jsonb_typeof(${table.originalProgram}->'ops') = 'array' THEN (${table.originalProgram}->>'version') = '1' AND (${table.originalProgram}->>'kind') = 'world.mutation.program' AND jsonb_array_length(${table.originalProgram}->'ops') BETWEEN 1 AND 64 AND NOT jsonb_path_exists(${table.originalProgram}->'ops', '$[*] ? (@.type() != "object" || !exists(@.op) || !(@.op == "assert.worldRevision" || @.op == "assert.stockRevision" || @.op == "assert.stockAtLeast" || @.op == "assert.cacheAvailable" || @.op == "stock.grow" || @.op == "stock.transfer" || @.op == "population.transition" || @.op == "cache.create" || @.op == "cache.claim" || @.op == "relation.upsert" || @.op == "doctrine.revise" || @.op == "schedule.create"))') ELSE false END IS TRUE`,
     ),
     check(
       'world_simulation_proposal_claim_valid',
@@ -3637,6 +3648,11 @@ export const worldSimulationVerdicts = pgTable(
     worldId: text('world_id')
       .notNull()
       .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    decidedBy: text('decided_by').$type<'rules' | 'heaven'>().notNull(),
+    decidedAt: timestamp('decided_at', { withTimezone: true }).notNull(),
+    decidedAtWorldRevision: bigint('decided_at_world_revision', {
+      mode: 'bigint',
+    }).notNull(),
     originalProgramHash: text('original_program_hash').notNull(),
     decision: text('decision')
       .$type<'approved' | 'revised' | 'rejected'>()
@@ -3676,9 +3692,21 @@ export const worldSimulationVerdicts = pgTable(
       table.worldId,
       table.originalProgramHash,
     ),
+    index('world_simulation_verdict_decision_revision_idx').on(
+      table.worldId,
+      table.decidedAtWorldRevision,
+    ),
     check(
       'world_simulation_verdict_decision_valid',
       sql`${table.decision} IN ('approved', 'revised', 'rejected')`,
+    ),
+    check(
+      'world_simulation_verdict_authority_valid',
+      sql`${table.decidedBy} IN ('rules', 'heaven')`,
+    ),
+    check(
+      'world_simulation_verdict_revision_authority_valid',
+      sql`(${table.decision} <> 'revised' OR ${table.decidedBy} = 'heaven') IS TRUE`,
     ),
     check(
       'world_simulation_verdict_hashes_valid',
@@ -3686,7 +3714,7 @@ export const worldSimulationVerdicts = pgTable(
     ),
     check(
       'world_simulation_verdict_changes_valid',
-      sql`CASE WHEN jsonb_typeof(${table.changes}) = 'array' THEN jsonb_array_length(${table.changes}) <= 32 ELSE false END IS TRUE`,
+      sql`CASE WHEN jsonb_typeof(${table.changes}) = 'array' THEN jsonb_array_length(${table.changes}) <= 32 AND NOT jsonb_path_exists(${table.changes}, '$[*] ? (@.type() != "object" || !exists(@.kind) || !(@.kind == "added" || @.kind == "removed" || @.kind == "replaced"))') ELSE false END IS TRUE`,
     ),
     check(
       'world_simulation_verdict_outcome_valid',
@@ -3694,11 +3722,19 @@ export const worldSimulationVerdicts = pgTable(
     ),
     check(
       'world_simulation_verdict_program_valid',
-      sql`CASE WHEN ${table.adjudicatedProgram} IS NULL THEN true WHEN jsonb_typeof(${table.adjudicatedProgram}) = 'object' AND jsonb_typeof(${table.adjudicatedProgram}->'ops') = 'array' THEN (${table.adjudicatedProgram}->>'version') = '1' AND (${table.adjudicatedProgram}->>'kind') = 'world.mutation.program' AND jsonb_array_length(${table.adjudicatedProgram}->'ops') BETWEEN 1 AND 64 ELSE false END IS TRUE`,
+      sql`CASE WHEN ${table.adjudicatedProgram} IS NULL THEN true WHEN jsonb_typeof(${table.adjudicatedProgram}) = 'object' AND jsonb_typeof(${table.adjudicatedProgram}->'ops') = 'array' THEN (${table.adjudicatedProgram}->>'version') = '1' AND (${table.adjudicatedProgram}->>'kind') = 'world.mutation.program' AND jsonb_array_length(${table.adjudicatedProgram}->'ops') BETWEEN 1 AND 64 AND NOT jsonb_path_exists(${table.adjudicatedProgram}->'ops', '$[*] ? (@.type() != "object" || !exists(@.op) || !(@.op == "assert.worldRevision" || @.op == "assert.stockRevision" || @.op == "assert.stockAtLeast" || @.op == "assert.cacheAvailable" || @.op == "stock.grow" || @.op == "stock.transfer" || @.op == "population.transition" || @.op == "cache.create" || @.op == "cache.claim" || @.op == "relation.upsert" || @.op == "doctrine.revise" || @.op == "schedule.create"))') ELSE false END IS TRUE`,
     ),
     check(
       'world_simulation_verdict_rationale_valid',
       sql`char_length(${table.rationale}) BETWEEN 1 AND 4000`,
+    ),
+    check(
+      'world_simulation_verdict_decided_revision_valid',
+      sql`${table.decidedAtWorldRevision} >= 0 AND ${table.decidedAtWorldRevision} <= 9007199254740991`,
+    ),
+    check(
+      'world_simulation_verdict_model_version_valid',
+      sql`${table.modelVersion} = 1`,
     ),
   ],
 );
@@ -3712,15 +3748,22 @@ export const worldSimulationApplications = pgTable(
       .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
     proposalId: uuid('proposal_id').notNull(),
     verdictId: uuid('verdict_id').notNull(),
+    status: text('status').$type<'applied' | 'stale'>().notNull(),
     originalProgramHash: text('original_program_hash').notNull(),
     adjudicatedProgramHash: text('adjudicated_program_hash').notNull(),
-    fromWorldRevision: bigint('from_world_revision', { mode: 'bigint' }).notNull(),
-    toWorldRevision: bigint('to_world_revision', { mode: 'bigint' }).notNull(),
-    tick: bigint('tick', { mode: 'bigint' }).notNull(),
-    facts: jsonb('facts').$type<WorldFactV1[]>().notNull(),
-    ledgerRefs: jsonb('ledger_refs').$type<WorldLedgerRef[]>().notNull(),
+    fromWorldRevision: bigint('from_world_revision', { mode: 'bigint' }),
+    toWorldRevision: bigint('to_world_revision', { mode: 'bigint' }),
+    tick: bigint('tick', { mode: 'bigint' }),
+    facts: jsonb('facts').$type<WorldFactV1[]>(),
+    ledgerRefs: jsonb('ledger_refs').$type<WorldLedgerRef[]>(),
+    expectedWorldRevision: bigint('expected_world_revision', {
+      mode: 'bigint',
+    }),
+    actualWorldRevision: bigint('actual_world_revision', { mode: 'bigint' }),
+    reason: text('reason'),
     modelVersion: integer('model_version').notNull().default(1),
-    appliedAt: timestamp('applied_at', { withTimezone: true }).notNull().defaultNow(),
+    appliedAt: timestamp('applied_at', { withTimezone: true }),
+    observedAt: timestamp('observed_at', { withTimezone: true }),
   },
   (table) => [
     unique('world_simulation_application_world_identity_unique').on(
@@ -3736,23 +3779,38 @@ export const worldSimulationApplications = pgTable(
         worldSimulationVerdicts.verdictId,
       ],
     }).onDelete('restrict'),
+    uniqueIndex('world_simulation_application_world_proposal_uidx').on(
+      table.worldId,
+      table.proposalId,
+    ),
     uniqueIndex('world_simulation_application_exactly_once_uidx').on(
       table.worldId,
       table.proposalId,
       table.verdictId,
       table.adjudicatedProgramHash,
     ),
-    uniqueIndex('world_simulation_application_revision_uidx').on(
+    uniqueIndex('world_simulation_application_revision_uidx')
+      .on(table.worldId, table.toWorldRevision)
+      .where(sql`${table.status} = 'applied' AND ${table.toWorldRevision} IS NOT NULL`),
+    index('world_simulation_application_from_revision_idx')
+      .on(table.worldId, table.fromWorldRevision)
+      .where(sql`${table.status} = 'applied'`),
+    index('world_simulation_application_stale_idx').on(
       table.worldId,
-      table.toWorldRevision,
+      table.status,
+      table.actualWorldRevision,
     ),
-    index('world_simulation_application_from_revision_idx').on(
-      table.worldId,
-      table.fromWorldRevision,
+    check(
+      'world_simulation_application_status_valid',
+      sql`${table.status} IN ('applied', 'stale')`,
+    ),
+    check(
+      'world_simulation_application_status_shape_valid',
+      sql`CASE WHEN ${table.status} = 'applied' THEN ${table.fromWorldRevision} IS NOT NULL AND ${table.toWorldRevision} IS NOT NULL AND ${table.tick} IS NOT NULL AND ${table.facts} IS NOT NULL AND ${table.ledgerRefs} IS NOT NULL AND ${table.appliedAt} IS NOT NULL AND ${table.expectedWorldRevision} IS NULL AND ${table.actualWorldRevision} IS NULL AND ${table.reason} IS NULL AND ${table.observedAt} IS NULL WHEN ${table.status} = 'stale' THEN ${table.fromWorldRevision} IS NULL AND ${table.toWorldRevision} IS NULL AND ${table.tick} IS NULL AND ${table.facts} IS NULL AND ${table.ledgerRefs} IS NULL AND ${table.appliedAt} IS NULL AND ${table.expectedWorldRevision} IS NOT NULL AND ${table.actualWorldRevision} IS NOT NULL AND ${table.reason} IS NOT NULL AND ${table.observedAt} IS NOT NULL ELSE false END IS TRUE`,
     ),
     check(
       'world_simulation_application_revision_valid',
-      sql`${table.fromWorldRevision} >= 0 AND ${table.toWorldRevision} = ${table.fromWorldRevision} + 1 AND ${table.tick} >= 0`,
+      sql`CASE WHEN ${table.status} = 'applied' THEN ${table.fromWorldRevision} >= 0 AND ${table.toWorldRevision} = ${table.fromWorldRevision} + 1 AND ${table.tick} >= 0 WHEN ${table.status} = 'stale' THEN ${table.expectedWorldRevision} >= 0 AND ${table.actualWorldRevision} > ${table.expectedWorldRevision} ELSE false END IS TRUE`,
     ),
     check(
       'world_simulation_application_hashes_valid',
@@ -3760,7 +3818,15 @@ export const worldSimulationApplications = pgTable(
     ),
     check(
       'world_simulation_application_facts_valid',
-      sql`CASE WHEN jsonb_typeof(${table.facts}) = 'array' AND jsonb_typeof(${table.ledgerRefs}) = 'array' THEN jsonb_array_length(${table.facts}) <= 256 AND jsonb_array_length(${table.ledgerRefs}) <= 256 ELSE false END IS TRUE`,
+      sql`CASE WHEN ${table.status} = 'stale' THEN true WHEN jsonb_typeof(${table.facts}) = 'array' AND jsonb_typeof(${table.ledgerRefs}) = 'array' THEN jsonb_array_length(${table.facts}) <= 256 AND jsonb_array_length(${table.ledgerRefs}) <= 256 AND NOT jsonb_path_exists(${table.facts}, '$[*] ? (@.type() != "object" || !exists(@.kind))') AND NOT jsonb_path_exists(${table.ledgerRefs}, '$[*] ? (@.type() != "object" || !exists(@.entryId))') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_application_reason_valid',
+      sql`(${table.status} <> 'stale' OR char_length(${table.reason}) BETWEEN 1 AND 1000) IS TRUE`,
+    ),
+    check(
+      'world_simulation_application_model_version_valid',
+      sql`${table.modelVersion} = 1`,
     ),
   ],
 );
@@ -3797,6 +3863,14 @@ export const worldSimulationLedgerEntries = pgTable(
       foreignColumns: [
         worldSimulationApplications.worldId,
         worldSimulationApplications.applicationId,
+      ],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'world_sim_ledger_resource_fk',
+      columns: [table.worldId, table.resourceId],
+      foreignColumns: [
+        worldSimulationResourceKinds.worldId,
+        worldSimulationResourceKinds.resourceId,
       ],
     }).onDelete('restrict'),
     uniqueIndex('world_simulation_ledger_application_fact_uidx')
@@ -3979,6 +4053,10 @@ export const worldSimulationSchedules = pgTable(
     check(
       'world_simulation_schedule_actor_valid',
       sql`(${table.actorKind} IN ('faction', 'npc', 'aggregate', 'player', 'world') AND ${table.actorKey} = ${table.actorKind} || ':' || ${table.actorId} AND (${table.actor}->>'kind') = ${table.actorKind} AND (${table.actor}->>'id') = ${table.actorId} AND jsonb_typeof(${table.actor}) = 'object') IS TRUE`,
+    ),
+    check(
+      'world_simulation_schedule_intent_valid',
+      sql`(jsonb_typeof(${table.intent}) = 'object' AND char_length(${table.intent}->>'summary') BETWEEN 1 AND 500 AND char_length(${table.intent}->>'rationale') BETWEEN 1 AND 2000 AND jsonb_typeof(${table.intent}->'knowledgeRefs') = 'array' AND NOT jsonb_path_exists(${table.intent}->'knowledgeRefs', '$[*] ? (@.type() != "object" || !exists(@.source) || !exists(@.refId))')) IS TRUE`,
     ),
     check(
       'world_simulation_schedule_status_valid',

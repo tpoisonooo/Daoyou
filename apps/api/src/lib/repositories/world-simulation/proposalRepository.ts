@@ -1,9 +1,11 @@
 import {
+  WorldTransitionVerdictRecordV1Schema,
+  type WorldTransitionVerdictRecordV1,
+} from '@daoyou/contracts/world-simulation';
+import {
   WorldTransitionProposalV1Schema,
-  WorldTransitionVerdictV1Schema,
   canonicalizeWorldSimulationJson,
   type WorldTransitionProposalV1,
-  type WorldTransitionVerdictV1,
 } from '@daoyou/game-domain/world-simulation';
 import type {
   DbExecutor,
@@ -36,6 +38,7 @@ import {
   WorldSimulationNotFoundError,
   isWorldSimulationUniqueViolation,
 } from './errors.js';
+import { getWorldState } from './worldStateRepository.js';
 
 type ProposalRow = typeof worldSimulationProposals.$inferSelect;
 type VerdictRow = typeof worldSimulationVerdicts.$inferSelect;
@@ -71,23 +74,37 @@ function toProposal(row: ProposalRow): WorldTransitionProposalV1 {
   });
 }
 
-function toVerdict(row: VerdictRow): WorldTransitionVerdictV1 {
-  return WorldTransitionVerdictV1Schema.parse({
+function toVerdictRecord(row: VerdictRow): WorldTransitionVerdictRecordV1 {
+  return WorldTransitionVerdictRecordV1Schema.parse({
     version: row.modelVersion,
-    kind: 'world.transition.verdict',
-    verdictId: row.verdictId,
-    proposalId: row.proposalId,
-    worldId: row.worldId,
-    originalProgramHash: row.originalProgramHash,
-    decision: row.decision,
-    rationale: row.rationale,
-    changes: row.changes,
-    ...(row.adjudicatedProgram
-      ? { adjudicatedProgram: row.adjudicatedProgram }
-      : {}),
-    ...(row.adjudicatedProgramHash
-      ? { adjudicatedProgramHash: row.adjudicatedProgramHash }
-      : {}),
+    kind: 'world.transition.verdict.record',
+    decidedBy: row.decidedBy,
+    decidedAt: row.decidedAt.toISOString(),
+    decidedAtWorldRevision: worldRevisionFromDb(row.decidedAtWorldRevision),
+    verdict: {
+      version: row.modelVersion,
+      kind: 'world.transition.verdict',
+      verdictId: row.verdictId,
+      proposalId: row.proposalId,
+      worldId: row.worldId,
+      originalProgramHash: row.originalProgramHash,
+      decision: row.decision,
+      rationale: row.rationale,
+      changes: row.changes,
+      ...(row.adjudicatedProgram
+        ? { adjudicatedProgram: row.adjudicatedProgram }
+        : {}),
+      ...(row.adjudicatedProgramHash
+        ? { adjudicatedProgramHash: row.adjudicatedProgramHash }
+        : {}),
+    },
+  });
+}
+
+function canonicalVerdictRecord(record: WorldTransitionVerdictRecordV1): string {
+  return canonicalizeWorldSimulationJson({
+    ...record,
+    decidedAt: new Date(record.decidedAt).toISOString(),
   });
 }
 
@@ -254,13 +271,13 @@ export async function claimProposalsForAdjudication(
 export async function getVerdictForProposal(
   executor: DbExecutor,
   proposalId: string,
-): Promise<WorldTransitionVerdictV1 | null> {
+): Promise<WorldTransitionVerdictRecordV1 | null> {
   const [row] = await executor
     .select()
     .from(worldSimulationVerdicts)
     .where(eq(worldSimulationVerdicts.proposalId, proposalId))
     .limit(1);
-  return row ? toVerdict(row) : null;
+  return row ? toVerdictRecord(row) : null;
 }
 
 /**
@@ -269,25 +286,44 @@ export async function getVerdictForProposal(
  */
 export async function insertVerdictIdempotent(
   tx: DbTransaction,
-  verdict: WorldTransitionVerdictV1,
-): Promise<{ created: boolean; verdict: WorldTransitionVerdictV1 }> {
-  const parsed = WorldTransitionVerdictV1Schema.parse(verdict);
-  const proposal = await getProposal(tx, parsed.proposalId);
+  record: WorldTransitionVerdictRecordV1,
+): Promise<{ created: boolean; verdict: WorldTransitionVerdictRecordV1 }> {
+  const parsed = WorldTransitionVerdictRecordV1Schema.parse(record);
+  const verdict = parsed.verdict;
+  const proposal = await getProposal(tx, verdict.proposalId);
   if (!proposal) {
-    throw new WorldSimulationNotFoundError('proposal', parsed.proposalId);
+    throw new WorldSimulationNotFoundError('proposal', verdict.proposalId);
   }
-  if (proposal.worldId !== parsed.worldId) {
+  const world = await getWorldState(tx, verdict.worldId);
+  if (!world) {
+    throw new WorldSimulationNotFoundError('world', verdict.worldId);
+  }
+  if (proposal.worldId !== verdict.worldId) {
     throw new WorldSimulationConflictError(
       'verdict',
-      parsed.verdictId,
+      verdict.verdictId,
       'proposal belongs to a different world',
     );
   }
-  if (proposal.originalProgramHash !== parsed.originalProgramHash) {
+  if (proposal.originalProgramHash !== verdict.originalProgramHash) {
     throw new WorldSimulationConflictError(
       'verdict',
-      parsed.verdictId,
+      verdict.verdictId,
       'verdict originalProgramHash does not match the stored proposal',
+    );
+  }
+  if (parsed.decidedAtWorldRevision < proposal.baseWorldRevision) {
+    throw new WorldSimulationConflictError(
+      'verdict',
+      verdict.verdictId,
+      'verdict decision revision precedes the proposal base revision',
+    );
+  }
+  if (parsed.decidedAtWorldRevision > world.revision) {
+    throw new WorldSimulationConflictError(
+      'verdict',
+      verdict.verdictId,
+      'verdict decision revision is ahead of the world revision',
     );
   }
 
@@ -295,15 +331,20 @@ export async function insertVerdictIdempotent(
     const [inserted] = await tx
       .insert(worldSimulationVerdicts)
       .values({
-        verdictId: parsed.verdictId,
-        proposalId: parsed.proposalId,
-        worldId: parsed.worldId,
-        originalProgramHash: parsed.originalProgramHash,
-        decision: parsed.decision,
-        rationale: parsed.rationale,
-        changes: parsed.changes,
-        adjudicatedProgram: parsed.adjudicatedProgram ?? null,
-        adjudicatedProgramHash: parsed.adjudicatedProgramHash ?? null,
+        verdictId: verdict.verdictId,
+        proposalId: verdict.proposalId,
+        worldId: verdict.worldId,
+        decidedBy: parsed.decidedBy,
+        decidedAt: new Date(parsed.decidedAt),
+        decidedAtWorldRevision: worldRevisionToDb(
+          parsed.decidedAtWorldRevision,
+        ),
+        originalProgramHash: verdict.originalProgramHash,
+        decision: verdict.decision,
+        rationale: verdict.rationale,
+        changes: verdict.changes,
+        adjudicatedProgram: verdict.adjudicatedProgram ?? null,
+        adjudicatedProgramHash: verdict.adjudicatedProgramHash ?? null,
         modelVersion: parsed.version,
       })
       .onConflictDoNothing({
@@ -318,32 +359,31 @@ export async function insertVerdictIdempotent(
           adjudicationClaimedAt: null,
           adjudicationLeaseUntil: null,
         })
-        .where(eq(worldSimulationProposals.proposalId, parsed.proposalId));
-      return { created: true, verdict: toVerdict(inserted) };
+        .where(eq(worldSimulationProposals.proposalId, verdict.proposalId));
+      return { created: true, verdict: toVerdictRecord(inserted) };
     }
   } catch (error) {
     if (isWorldSimulationUniqueViolation(error)) {
       throw new WorldSimulationConflictError(
         'verdict',
-        parsed.verdictId,
+        verdict.verdictId,
         'the adjudicated program hash is already bound to another verdict',
       );
     }
     throw error;
   }
 
-  const existing = await getVerdictForProposal(tx, parsed.proposalId);
+  const existing = await getVerdictForProposal(tx, verdict.proposalId);
   if (!existing) {
     throw new Error('Verdict insert was ignored without an existing row');
   }
   if (
-    canonicalizeWorldSimulationJson(existing) !==
-    canonicalizeWorldSimulationJson(parsed)
+    canonicalVerdictRecord(existing) !== canonicalVerdictRecord(parsed)
   ) {
     throw new WorldSimulationConflictError(
       'verdict',
-      parsed.proposalId,
-      'the proposal already has a different verdict payload',
+      verdict.proposalId,
+      'the proposal already has a different verdict record',
     );
   }
   return { created: false, verdict: existing };

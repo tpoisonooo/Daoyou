@@ -1,5 +1,5 @@
 {
-  "id": "ef29c79c-9051-44f4-898d-dad7a8c774e7",
+  "id": "b2789352-d502-415c-b20f-96baf380905b",
   "prevId": "50fee7f3-490e-4e0e-afad-1a56d74fde67",
   "version": "7",
   "dialect": "postgresql",
@@ -14886,6 +14886,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "original_program_hash": {
           "name": "original_program_hash",
           "type": "text",
@@ -14902,31 +14908,49 @@
           "name": "from_world_revision",
           "type": "bigint",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "to_world_revision": {
           "name": "to_world_revision",
           "type": "bigint",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "tick": {
           "name": "tick",
           "type": "bigint",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "facts": {
           "name": "facts",
           "type": "jsonb",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "ledger_refs": {
           "name": "ledger_refs",
           "type": "jsonb",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
+        },
+        "expected_world_revision": {
+          "name": "expected_world_revision",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "actual_world_revision": {
+          "name": "actual_world_revision",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "model_version": {
           "name": "model_version",
@@ -14939,11 +14963,37 @@
           "name": "applied_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
+          "notNull": false
+        },
+        "observed_at": {
+          "name": "observed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
+        "world_simulation_application_world_proposal_uidx": {
+          "name": "world_simulation_application_world_proposal_uidx",
+          "columns": [
+            {
+              "expression": "world_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "proposal_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "world_simulation_application_exactly_once_uidx": {
           "name": "world_simulation_application_exactly_once_uidx",
           "columns": [
@@ -14994,6 +15044,7 @@
             }
           ],
           "isUnique": true,
+          "where": "\"wanjiedaoyou_world_simulation_applications\".\"status\" = 'applied' AND \"wanjiedaoyou_world_simulation_applications\".\"to_world_revision\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -15009,6 +15060,34 @@
             },
             {
               "expression": "from_world_revision",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"wanjiedaoyou_world_simulation_applications\".\"status\" = 'applied'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "world_simulation_application_stale_idx": {
+          "name": "world_simulation_application_stale_idx",
+          "columns": [
+            {
+              "expression": "world_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "actual_world_revision",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -15065,9 +15144,17 @@
       },
       "policies": {},
       "checkConstraints": {
+        "world_simulation_application_status_valid": {
+          "name": "world_simulation_application_status_valid",
+          "value": "\"wanjiedaoyou_world_simulation_applications\".\"status\" IN ('applied', 'stale')"
+        },
+        "world_simulation_application_status_shape_valid": {
+          "name": "world_simulation_application_status_shape_valid",
+          "value": "CASE WHEN \"wanjiedaoyou_world_simulation_applications\".\"status\" = 'applied' THEN \"wanjiedaoyou_world_simulation_applications\".\"from_world_revision\" IS NOT NULL AND \"wanjiedaoyou_world_simulation_applications\".\"to_world_revision\" IS NOT NULL AND \"wanjiedaoyou_world_simulation_applications\".\"tick\" IS NOT NULL AND \"wanjiedaoyou_world_simulation_applications\".\"facts\" IS NOT NULL AND \"wanjiedaoyou_world_simulation_applications\".\"ledger_refs\" IS NOT NULL AND \"wanjiedaoyou_world_simulation_applications\".\"applied_at\" IS NOT NULL AND \"wanjiedaoyou_world_simulation_applications\".\"expected_world_revision\" IS NULL AND \"wanjiedaoyou_world_simulation_applications\".\"actual_world_revision\" IS NULL AND \"wanjiedaoyou_world_simulation_applications\".\"reason\" IS NULL AND \"wanjiedaoyou_world_simulation_applications\".\"observed_at\" IS NULL WHEN \"wanjiedaoyou_world_simulation_applications\".\"status\" = 'stale' THEN \"wanjiedaoyou_world_simulation_applications\".\"from_world_revision\" IS NULL AND \"wanjiedaoyou_world_simulation_applications\".\"to_world_revision\" IS NULL AND \"wanjiedaoyou_world_simulation_applications\".\"tick\" IS NULL AND \"wanjiedaoyou_world_simulation_applications\".\"facts\" IS NULL AND \"wanjiedaoyou_world_simulation_applications\".\"ledger_refs\" IS NULL AND \"wanjiedaoyou_world_simulation_applications\".\"applied_at\" IS NULL AND \"wanjiedaoyou_world_simulation_applications\".\"expected_world_revision\" IS NOT NULL AND \"wanjiedaoyou_world_simulation_applications\".\"actual_world_revision\" IS NOT NULL AND \"wanjiedaoyou_world_simulation_applications\".\"reason\" IS NOT NULL AND \"wanjiedaoyou_world_simulation_applications\".\"observed_at\" IS NOT NULL ELSE false END IS TRUE"
+        },
         "world_simulation_application_revision_valid": {
           "name": "world_simulation_application_revision_valid",
-          "value": "\"wanjiedaoyou_world_simulation_applications\".\"from_world_revision\" >= 0 AND \"wanjiedaoyou_world_simulation_applications\".\"to_world_revision\" = \"wanjiedaoyou_world_simulation_applications\".\"from_world_revision\" + 1 AND \"wanjiedaoyou_world_simulation_applications\".\"tick\" >= 0"
+          "value": "CASE WHEN \"wanjiedaoyou_world_simulation_applications\".\"status\" = 'applied' THEN \"wanjiedaoyou_world_simulation_applications\".\"from_world_revision\" >= 0 AND \"wanjiedaoyou_world_simulation_applications\".\"to_world_revision\" = \"wanjiedaoyou_world_simulation_applications\".\"from_world_revision\" + 1 AND \"wanjiedaoyou_world_simulation_applications\".\"tick\" >= 0 WHEN \"wanjiedaoyou_world_simulation_applications\".\"status\" = 'stale' THEN \"wanjiedaoyou_world_simulation_applications\".\"expected_world_revision\" >= 0 AND \"wanjiedaoyou_world_simulation_applications\".\"actual_world_revision\" > \"wanjiedaoyou_world_simulation_applications\".\"expected_world_revision\" ELSE false END IS TRUE"
         },
         "world_simulation_application_hashes_valid": {
           "name": "world_simulation_application_hashes_valid",
@@ -15075,7 +15162,15 @@
         },
         "world_simulation_application_facts_valid": {
           "name": "world_simulation_application_facts_valid",
-          "value": "CASE WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_applications\".\"facts\") = 'array' AND jsonb_typeof(\"wanjiedaoyou_world_simulation_applications\".\"ledger_refs\") = 'array' THEN jsonb_array_length(\"wanjiedaoyou_world_simulation_applications\".\"facts\") <= 256 AND jsonb_array_length(\"wanjiedaoyou_world_simulation_applications\".\"ledger_refs\") <= 256 ELSE false END IS TRUE"
+          "value": "CASE WHEN \"wanjiedaoyou_world_simulation_applications\".\"status\" = 'stale' THEN true WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_applications\".\"facts\") = 'array' AND jsonb_typeof(\"wanjiedaoyou_world_simulation_applications\".\"ledger_refs\") = 'array' THEN jsonb_array_length(\"wanjiedaoyou_world_simulation_applications\".\"facts\") <= 256 AND jsonb_array_length(\"wanjiedaoyou_world_simulation_applications\".\"ledger_refs\") <= 256 AND NOT jsonb_path_exists(\"wanjiedaoyou_world_simulation_applications\".\"facts\", '$[*] ? (@.type() != \"object\" || !exists(@.kind))') AND NOT jsonb_path_exists(\"wanjiedaoyou_world_simulation_applications\".\"ledger_refs\", '$[*] ? (@.type() != \"object\" || !exists(@.entryId))') ELSE false END IS TRUE"
+        },
+        "world_simulation_application_reason_valid": {
+          "name": "world_simulation_application_reason_valid",
+          "value": "(\"wanjiedaoyou_world_simulation_applications\".\"status\" <> 'stale' OR char_length(\"wanjiedaoyou_world_simulation_applications\".\"reason\") BETWEEN 1 AND 1000) IS TRUE"
+        },
+        "world_simulation_application_model_version_valid": {
+          "name": "world_simulation_application_model_version_valid",
+          "value": "\"wanjiedaoyou_world_simulation_applications\".\"model_version\" = 1"
         }
       },
       "isRLSEnabled": false
@@ -15460,7 +15555,7 @@
         },
         "world_simulation_cache_items_valid": {
           "name": "world_simulation_cache_items_valid",
-          "value": "CASE WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_caches\".\"items\") = 'array' THEN jsonb_array_length(\"wanjiedaoyou_world_simulation_caches\".\"items\") BETWEEN 1 AND 64 ELSE false END IS TRUE"
+          "value": "CASE WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_caches\".\"items\") = 'array' THEN jsonb_array_length(\"wanjiedaoyou_world_simulation_caches\".\"items\") BETWEEN 1 AND 64 AND NOT jsonb_path_exists(\"wanjiedaoyou_world_simulation_caches\".\"items\", '$[*] ? (@.type() != \"object\" || !exists(@.itemId) || !exists(@.quantity))') ELSE false END IS TRUE"
         },
         "world_simulation_cache_location_json_valid": {
           "name": "world_simulation_cache_location_json_valid",
@@ -15610,7 +15705,7 @@
         },
         "world_simulation_doctrine_evidence_valid": {
           "name": "world_simulation_doctrine_evidence_valid",
-          "value": "CASE WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_doctrine_revisions\".\"evidence_refs\") = 'array' THEN jsonb_array_length(\"wanjiedaoyou_world_simulation_doctrine_revisions\".\"evidence_refs\") BETWEEN 1 AND 16 ELSE false END IS TRUE"
+          "value": "CASE WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_doctrine_revisions\".\"evidence_refs\") = 'array' THEN jsonb_array_length(\"wanjiedaoyou_world_simulation_doctrine_revisions\".\"evidence_refs\") BETWEEN 1 AND 16 AND NOT jsonb_path_exists(\"wanjiedaoyou_world_simulation_doctrine_revisions\".\"evidence_refs\", '$[*] ? (@.type() != \"object\" || !exists(@.source) || !exists(@.refId))') ELSE false END IS TRUE"
         },
         "world_simulation_doctrine_summary_valid": {
           "name": "world_simulation_doctrine_summary_valid",
@@ -15859,6 +15954,21 @@
           "columnsTo": [
             "world_id",
             "application_id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "world_sim_ledger_resource_fk": {
+          "name": "world_sim_ledger_resource_fk",
+          "tableFrom": "wanjiedaoyou_world_simulation_ledger_entries",
+          "tableTo": "wanjiedaoyou_world_simulation_resource_kinds",
+          "columnsFrom": [
+            "world_id",
+            "resource_id"
+          ],
+          "columnsTo": [
+            "world_id",
+            "resource_id"
           ],
           "onDelete": "restrict",
           "onUpdate": "no action"
@@ -16316,7 +16426,7 @@
         },
         "world_simulation_npc_relation_evidence_valid": {
           "name": "world_simulation_npc_relation_evidence_valid",
-          "value": "CASE WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_npc_player_relations\".\"evidence_refs\") = 'array' THEN jsonb_array_length(\"wanjiedaoyou_world_simulation_npc_player_relations\".\"evidence_refs\") BETWEEN 1 AND 16 ELSE false END IS TRUE"
+          "value": "CASE WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_npc_player_relations\".\"evidence_refs\") = 'array' THEN jsonb_array_length(\"wanjiedaoyou_world_simulation_npc_player_relations\".\"evidence_refs\") BETWEEN 1 AND 16 AND NOT jsonb_path_exists(\"wanjiedaoyou_world_simulation_npc_player_relations\".\"evidence_refs\", '$[*] ? (@.type() != \"object\" || !exists(@.source) || !exists(@.refId))') ELSE false END IS TRUE"
         }
       },
       "isRLSEnabled": false
@@ -16921,9 +17031,13 @@
           "name": "world_simulation_proposal_idempotency_key_valid",
           "value": "\"wanjiedaoyou_world_simulation_proposals\".\"idempotency_key\" ~ '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$'"
         },
+        "world_simulation_proposal_intent_valid": {
+          "name": "world_simulation_proposal_intent_valid",
+          "value": "(jsonb_typeof(\"wanjiedaoyou_world_simulation_proposals\".\"intent\") = 'object' AND char_length(\"wanjiedaoyou_world_simulation_proposals\".\"intent\"->>'summary') BETWEEN 1 AND 500 AND char_length(\"wanjiedaoyou_world_simulation_proposals\".\"intent\"->>'rationale') BETWEEN 1 AND 2000 AND jsonb_typeof(\"wanjiedaoyou_world_simulation_proposals\".\"intent\"->'knowledgeRefs') = 'array' AND NOT jsonb_path_exists(\"wanjiedaoyou_world_simulation_proposals\".\"intent\"->'knowledgeRefs', '$[*] ? (@.type() != \"object\" || !exists(@.source) || !exists(@.refId))')) IS TRUE"
+        },
         "world_simulation_proposal_program_valid": {
           "name": "world_simulation_proposal_program_valid",
-          "value": "CASE WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_proposals\".\"original_program\") = 'object' AND jsonb_typeof(\"wanjiedaoyou_world_simulation_proposals\".\"original_program\"->'ops') = 'array' THEN (\"wanjiedaoyou_world_simulation_proposals\".\"original_program\"->>'version') = '1' AND (\"wanjiedaoyou_world_simulation_proposals\".\"original_program\"->>'kind') = 'world.mutation.program' AND jsonb_array_length(\"wanjiedaoyou_world_simulation_proposals\".\"original_program\"->'ops') BETWEEN 1 AND 64 ELSE false END IS TRUE"
+          "value": "CASE WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_proposals\".\"original_program\") = 'object' AND jsonb_typeof(\"wanjiedaoyou_world_simulation_proposals\".\"original_program\"->'ops') = 'array' THEN (\"wanjiedaoyou_world_simulation_proposals\".\"original_program\"->>'version') = '1' AND (\"wanjiedaoyou_world_simulation_proposals\".\"original_program\"->>'kind') = 'world.mutation.program' AND jsonb_array_length(\"wanjiedaoyou_world_simulation_proposals\".\"original_program\"->'ops') BETWEEN 1 AND 64 AND NOT jsonb_path_exists(\"wanjiedaoyou_world_simulation_proposals\".\"original_program\"->'ops', '$[*] ? (@.type() != \"object\" || !exists(@.op) || !(@.op == \"assert.worldRevision\" || @.op == \"assert.stockRevision\" || @.op == \"assert.stockAtLeast\" || @.op == \"assert.cacheAvailable\" || @.op == \"stock.grow\" || @.op == \"stock.transfer\" || @.op == \"population.transition\" || @.op == \"cache.create\" || @.op == \"cache.claim\" || @.op == \"relation.upsert\" || @.op == \"doctrine.revise\" || @.op == \"schedule.create\"))') ELSE false END IS TRUE"
         },
         "world_simulation_proposal_claim_valid": {
           "name": "world_simulation_proposal_claim_valid",
@@ -17286,6 +17400,10 @@
           "name": "world_simulation_schedule_actor_valid",
           "value": "(\"wanjiedaoyou_world_simulation_schedules\".\"actor_kind\" IN ('faction', 'npc', 'aggregate', 'player', 'world') AND \"wanjiedaoyou_world_simulation_schedules\".\"actor_key\" = \"wanjiedaoyou_world_simulation_schedules\".\"actor_kind\" || ':' || \"wanjiedaoyou_world_simulation_schedules\".\"actor_id\" AND (\"wanjiedaoyou_world_simulation_schedules\".\"actor\"->>'kind') = \"wanjiedaoyou_world_simulation_schedules\".\"actor_kind\" AND (\"wanjiedaoyou_world_simulation_schedules\".\"actor\"->>'id') = \"wanjiedaoyou_world_simulation_schedules\".\"actor_id\" AND jsonb_typeof(\"wanjiedaoyou_world_simulation_schedules\".\"actor\") = 'object') IS TRUE"
         },
+        "world_simulation_schedule_intent_valid": {
+          "name": "world_simulation_schedule_intent_valid",
+          "value": "(jsonb_typeof(\"wanjiedaoyou_world_simulation_schedules\".\"intent\") = 'object' AND char_length(\"wanjiedaoyou_world_simulation_schedules\".\"intent\"->>'summary') BETWEEN 1 AND 500 AND char_length(\"wanjiedaoyou_world_simulation_schedules\".\"intent\"->>'rationale') BETWEEN 1 AND 2000 AND jsonb_typeof(\"wanjiedaoyou_world_simulation_schedules\".\"intent\"->'knowledgeRefs') = 'array' AND NOT jsonb_path_exists(\"wanjiedaoyou_world_simulation_schedules\".\"intent\"->'knowledgeRefs', '$[*] ? (@.type() != \"object\" || !exists(@.source) || !exists(@.refId))')) IS TRUE"
+        },
         "world_simulation_schedule_status_valid": {
           "name": "world_simulation_schedule_status_valid",
           "value": "\"wanjiedaoyou_world_simulation_schedules\".\"status\" IN ('pending', 'claimed', 'completed', 'cancelled')"
@@ -17316,6 +17434,24 @@
         "world_id": {
           "name": "world_id",
           "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "decided_by": {
+          "name": "decided_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "decided_at": {
+          "name": "decided_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "decided_at_world_revision": {
+          "name": "decided_at_world_revision",
+          "type": "bigint",
           "primaryKey": false,
           "notNull": true
         },
@@ -17449,6 +17585,27 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "world_simulation_verdict_decision_revision_idx": {
+          "name": "world_simulation_verdict_decision_revision_idx",
+          "columns": [
+            {
+              "expression": "world_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "decided_at_world_revision",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -17499,13 +17656,21 @@
           "name": "world_simulation_verdict_decision_valid",
           "value": "\"wanjiedaoyou_world_simulation_verdicts\".\"decision\" IN ('approved', 'revised', 'rejected')"
         },
+        "world_simulation_verdict_authority_valid": {
+          "name": "world_simulation_verdict_authority_valid",
+          "value": "\"wanjiedaoyou_world_simulation_verdicts\".\"decided_by\" IN ('rules', 'heaven')"
+        },
+        "world_simulation_verdict_revision_authority_valid": {
+          "name": "world_simulation_verdict_revision_authority_valid",
+          "value": "(\"wanjiedaoyou_world_simulation_verdicts\".\"decision\" <> 'revised' OR \"wanjiedaoyou_world_simulation_verdicts\".\"decided_by\" = 'heaven') IS TRUE"
+        },
         "world_simulation_verdict_hashes_valid": {
           "name": "world_simulation_verdict_hashes_valid",
           "value": "(\"wanjiedaoyou_world_simulation_verdicts\".\"original_program_hash\" ~ '^sha256:[0-9a-f]{64}$' AND (\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program_hash\" IS NULL OR \"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program_hash\" ~ '^sha256:[0-9a-f]{64}$')) IS TRUE"
         },
         "world_simulation_verdict_changes_valid": {
           "name": "world_simulation_verdict_changes_valid",
-          "value": "CASE WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_verdicts\".\"changes\") = 'array' THEN jsonb_array_length(\"wanjiedaoyou_world_simulation_verdicts\".\"changes\") <= 32 ELSE false END IS TRUE"
+          "value": "CASE WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_verdicts\".\"changes\") = 'array' THEN jsonb_array_length(\"wanjiedaoyou_world_simulation_verdicts\".\"changes\") <= 32 AND NOT jsonb_path_exists(\"wanjiedaoyou_world_simulation_verdicts\".\"changes\", '$[*] ? (@.type() != \"object\" || !exists(@.kind) || !(@.kind == \"added\" || @.kind == \"removed\" || @.kind == \"replaced\"))') ELSE false END IS TRUE"
         },
         "world_simulation_verdict_outcome_valid": {
           "name": "world_simulation_verdict_outcome_valid",
@@ -17513,11 +17678,19 @@
         },
         "world_simulation_verdict_program_valid": {
           "name": "world_simulation_verdict_program_valid",
-          "value": "CASE WHEN \"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\" IS NULL THEN true WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\") = 'object' AND jsonb_typeof(\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\"->'ops') = 'array' THEN (\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\"->>'version') = '1' AND (\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\"->>'kind') = 'world.mutation.program' AND jsonb_array_length(\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\"->'ops') BETWEEN 1 AND 64 ELSE false END IS TRUE"
+          "value": "CASE WHEN \"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\" IS NULL THEN true WHEN jsonb_typeof(\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\") = 'object' AND jsonb_typeof(\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\"->'ops') = 'array' THEN (\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\"->>'version') = '1' AND (\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\"->>'kind') = 'world.mutation.program' AND jsonb_array_length(\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\"->'ops') BETWEEN 1 AND 64 AND NOT jsonb_path_exists(\"wanjiedaoyou_world_simulation_verdicts\".\"adjudicated_program\"->'ops', '$[*] ? (@.type() != \"object\" || !exists(@.op) || !(@.op == \"assert.worldRevision\" || @.op == \"assert.stockRevision\" || @.op == \"assert.stockAtLeast\" || @.op == \"assert.cacheAvailable\" || @.op == \"stock.grow\" || @.op == \"stock.transfer\" || @.op == \"population.transition\" || @.op == \"cache.create\" || @.op == \"cache.claim\" || @.op == \"relation.upsert\" || @.op == \"doctrine.revise\" || @.op == \"schedule.create\"))') ELSE false END IS TRUE"
         },
         "world_simulation_verdict_rationale_valid": {
           "name": "world_simulation_verdict_rationale_valid",
           "value": "char_length(\"wanjiedaoyou_world_simulation_verdicts\".\"rationale\") BETWEEN 1 AND 4000"
+        },
+        "world_simulation_verdict_decided_revision_valid": {
+          "name": "world_simulation_verdict_decided_revision_valid",
+          "value": "\"wanjiedaoyou_world_simulation_verdicts\".\"decided_at_world_revision\" >= 0 AND \"wanjiedaoyou_world_simulation_verdicts\".\"decided_at_world_revision\" <= 9007199254740991"
+        },
+        "world_simulation_verdict_model_version_valid": {
+          "name": "world_simulation_verdict_model_version_valid",
+          "value": "\"wanjiedaoyou_world_simulation_verdicts\".\"model_version\" = 1"
         }
       },
       "isRLSEnabled": false
