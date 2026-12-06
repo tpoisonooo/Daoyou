@@ -261,6 +261,8 @@ export const WORLD_STORY_GUARD: WorldStoryGuardV1 =
       },
     ],
     silentZones: [
+      // V1 rules protect the whole baishui-ferry location; reed-berth remains
+      // a content-level facility window until a facility-scoped guard exists.
       {
         zoneId: BAISHUI_SILENT_ZONE_ID,
         location: WORLD_LOCATION_REFS.baishuiFerry,
@@ -273,6 +275,7 @@ export const WORLD_STORY_GUARD: WorldStoryGuardV1 =
         forbiddenSimulationEffects: [
           'cache.create',
           'cache.claim',
+          'cache.decay',
           'npc.terminal',
           'stock.transfer',
           'schedule.create',

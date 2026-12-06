@@ -46,6 +46,8 @@ export const WORLD_SIMULATION_V1_ALLOWED_OPS = [
   'population.transition',
   'cache.create',
   'cache.claim',
+  'cache.decay',
+  'npc.terminal',
   'relation.upsert',
   'doctrine.revise',
   'schedule.create',
@@ -77,6 +79,8 @@ export const WORLD_SIMULATION_BUDGETS_V1: WorldSimulationBudgetsV1 = {
     'population.transition': 8,
     'cache.create': 8,
     'cache.claim': 8,
+    'cache.decay': 8,
+    'npc.terminal': 8,
     'relation.upsert': 16,
     'doctrine.revise': 8,
     'schedule.create': 16,
@@ -254,6 +258,23 @@ function checkActorAuthority(
             'validation',
             'unauthorized_actor',
             'A cache can only be claimed by its proposing actor',
+            context,
+          );
+    case 'cache.decay':
+      return createWorldSimulationRejection(
+        'validation',
+        'unauthorized_actor',
+        'Only the world can decay an abandoned cache',
+        context,
+      );
+    case 'npc.terminal':
+      return isWorldActor(actor, catalogIndex.catalog.worldId) ||
+        worldActorKey(op.npc) === worldActorKey(actor)
+        ? null
+        : createWorldSimulationRejection(
+            'validation',
+            'unauthorized_actor',
+            'Only the world or the NPC itself can terminate an NPC',
             context,
           );
     case 'relation.upsert':
@@ -592,6 +613,29 @@ function checkCacheClaim(
   return null;
 }
 
+function checkNpcTerminal(
+  op: Extract<WorldMutationOperation, { op: 'npc.terminal' }>,
+  opIndex: number,
+  actor: WorldActorRef,
+  catalogIndex: WorldSimulationCatalogIndex,
+): WorldSimulationRejection | null {
+  if (!catalogIndex.actorKeys.has(worldActorKey(op.npc))) {
+    return reject(
+      'unknown_actor',
+      `Unknown terminal actor ${worldActorKey(op.npc)}`,
+      op,
+      opIndex,
+    );
+  }
+  if (!catalogIndex.locationKeys.has(worldLocationKey(op.location))) {
+    return reject('unknown_location', 'Unknown terminal location', op, opIndex);
+  }
+  return checkWorldEvidenceRefs(actor, op.evidenceRefs, catalogIndex, {
+    opIndex,
+    op: op.op,
+  });
+}
+
 function checkRelation(
   op: Extract<WorldMutationOperation, { op: 'relation.upsert' }>,
   opIndex: number,
@@ -691,6 +735,10 @@ function checkStaticOperation(
       return checkCacheCreate(op, opIndex, catalogIndex);
     case 'cache.claim':
       return checkCacheClaim(op, opIndex, catalogIndex);
+    case 'cache.decay':
+      return null;
+    case 'npc.terminal':
+      return checkNpcTerminal(op, opIndex, actor, catalogIndex);
     case 'relation.upsert':
       return checkRelation(op, opIndex, catalogIndex);
     case 'doctrine.revise':
@@ -725,6 +773,8 @@ function checkProgramBudgets(
   const deltas = new Map<string, bigint>();
   let cacheItems = 0;
   const cacheIds = new Set<string>();
+  const decayedCacheIds = new Set<string>();
+  const terminalNpcKeys = new Set<string>();
   const scheduleIds = new Set<string>();
   const doctrineIds = new Set<string>();
 
@@ -778,6 +828,29 @@ function checkProgramBudgets(
           index,
         );
       }
+    }
+    if (op.op === 'cache.decay') {
+      if (decayedCacheIds.has(op.cacheId)) {
+        return reject(
+          'duplicate_identifier',
+          `Cache ${op.cacheId} is decayed more than once`,
+          op,
+          index,
+        );
+      }
+      decayedCacheIds.add(op.cacheId);
+    }
+    if (op.op === 'npc.terminal') {
+      const npcKey = worldActorKey(op.npc);
+      if (terminalNpcKeys.has(npcKey)) {
+        return reject(
+          'duplicate_identifier',
+          `NPC ${npcKey} is terminated more than once`,
+          op,
+          index,
+        );
+      }
+      terminalNpcKeys.add(npcKey);
     }
     if (op.op === 'schedule.create') {
       if (scheduleIds.has(op.scheduleId)) {

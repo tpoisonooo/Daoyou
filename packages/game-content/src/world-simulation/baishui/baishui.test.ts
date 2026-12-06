@@ -316,6 +316,7 @@ const npcSeedActors = new Set(
 
 describe('白水水路 seed 版本、引用与哈希', () => {
   it('uses a single versioned world seed at revision 0 and tick 0', () => {
+    expect(WORLD_SIMULATION_SEED_PAYLOAD.metadata.ticksPerWorldDay).toBe(1);
     expect(WorldStateV1Schema.parse(WORLD_SIMULATION_SEED_STATE)).toEqual({
       version: 1,
       worldId: 'world.baishui',
@@ -445,6 +446,12 @@ describe('白水水路 seed 版本、引用与哈希', () => {
       category: string;
       mutate: (payload: any) => void;
     }> = [
+      {
+        category: 'clock',
+        mutate: (payload) => {
+          payload.metadata.ticksPerWorldDay = 2;
+        },
+      },
       {
         category: 'stock',
         mutate: (payload) => {
@@ -1454,6 +1461,7 @@ describe('阿禾与常青的全局身份、保护与终局', () => {
       expect.arrayContaining([
         'cache.create',
         'cache.claim',
+        'cache.decay',
         'npc.terminal',
         'stock.transfer',
       ]),
@@ -1582,9 +1590,9 @@ describe('物品目录、遗藏模板与确定性终局', () => {
     });
   });
 
-  it('emits stock, population and cache facts with a deterministic terminal gap', () => {
+  it('emits stock, terminal, cache and population facts deterministically', () => {
     expect(CHANGQI_TERMINAL_DEMO.expectedNpcStatus).toBe('dead');
-    expect(CHANGQI_TERMINAL_DEMO.terminalFactDraft).toMatchObject({
+    expect(CHANGQI_TERMINAL_DEMO.terminalFact).toMatchObject({
       kind: 'npc.terminated',
       npc: WORLD_ACTOR_REFS.changqi,
       fromStatus: 'active',
@@ -1592,14 +1600,23 @@ describe('物品目录、遗藏模板与确定性终局', () => {
       location: WORLD_LOCATION_REFS.foothillPavilion,
       cause: 'patrol-disturbance-slope-fall',
     });
+    expect(CHANGQI_TERMINAL_DEMO.cacheDecayFact).toMatchObject({
+      kind: 'cache.decayed',
+      cacheId: CHANGQI_CACHE_TEMPLATE.cacheId,
+      location: WORLD_LOCATION_REFS.foothillPavilion,
+      items: CHANGQI_CACHE_TEMPLATE.items,
+      reason: 'unclaimed-timeout',
+    });
     expect(CHANGQI_TERMINAL_DEMO.deterministic).toBe(true);
     expect(CHANGQI_TERMINAL_DEMO.requiresLlm).toBe(false);
     expect(
       CHANGQI_TERMINAL_DEMO.expectedFacts.map((fact) => fact.kind),
     ).toEqual([
       'stock.transferred',
+      'npc.terminated',
       'cache.created',
       'population.transitioned',
+      'cache.decayed',
     ]);
     const transfer = CHANGQI_TERMINAL_DEMO.expectedFacts.find(
       (fact) => fact.kind === 'stock.transferred',
@@ -1611,6 +1628,15 @@ describe('物品目录、遗藏模板与确定性终局', () => {
     );
     expect(transfer.reason).toBe('harvest');
     expect(transfer.from.resourceId).toBe('herb.baijie-root');
+    const terminal = CHANGQI_TERMINAL_DEMO.expectedFacts.find(
+      (fact) => fact.kind === 'npc.terminated',
+    )!;
+    expect(terminal.npc).toEqual(WORLD_ACTOR_REFS.changqi);
+    expect(terminal.evidenceRefs).toEqual(CHANGQI_TERMINAL_DEMO.evidenceRefs);
+    const decay = CHANGQI_TERMINAL_DEMO.expectedFacts.find(
+      (fact) => fact.kind === 'cache.decayed',
+    )!;
+    expect(decay).toEqual(CHANGQI_TERMINAL_DEMO.cacheDecayFact);
     const population = CHANGQI_TERMINAL_DEMO.expectedFacts.find(
       (fact) => fact.kind === 'population.transitioned',
     )!;
@@ -1620,9 +1646,6 @@ describe('物品目录、遗藏模板与确定性终局', () => {
     expect(population.sizeAfter).toBe(
       BAISHUI_PROVISIONAL_PROFILE.changqi.townPopulationAfterDeath,
     );
-    expect(
-      CHANGQI_TERMINAL_DEMO.executorGaps.map((gap) => gap.factKind).sort(),
-    ).toEqual(['cache.decayed', 'npc.terminated']);
     expect(CHANGQI_TERMINAL_DEMO.timeline.at(-1)?.atTick).toBe(
       BAISHUI_PROVISIONAL_PROFILE.cachePolicy.decayAfterTicks,
     );

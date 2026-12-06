@@ -1,3 +1,4 @@
+import { WORLD_SIMULATION_TICKS_PER_DAY } from '@daoyou/game-domain/world-simulation';
 import {
   WORLD_SIMULATION_INITIAL_REVISION,
   WORLD_SIMULATION_INITIAL_TICK,
@@ -19,6 +20,7 @@ export const WORLD_SIMULATION_SEED_METADATA: WorldSimulationSeedMetadataV1 =
     seedVersion: WORLD_SIMULATION_SEED_VERSION,
     initialRevision: WORLD_SIMULATION_INITIAL_REVISION,
     initialTick: WORLD_SIMULATION_INITIAL_TICK,
+    ticksPerWorldDay: WORLD_SIMULATION_TICKS_PER_DAY,
     startSeason: WORLD_SIMULATION_START_SEASON,
     sourceRefs: WORLD_SIMULATION_SOURCE_REFS,
     seedHashAlgorithm: 'sha256',

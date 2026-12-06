@@ -49,7 +49,7 @@ export const WORLD_SIMULATION_SEED_HASH_INPUT = canonicalizeWorldSimulationJson(
 );
 
 export const WORLD_SIMULATION_SEED_HASH =
-  'sha256:b487eb5d0dc9d5af5b4fa91406bbcfa074db9bc7097c4eb6e011aeff7406e7ab';
+  'sha256:ab01e52badccb6e7de0f1692b053ab538f900dea33e1131b9c5eeb502c3c6346';
 
 export const WORLD_SIMULATION_SEED_STATE: WorldStateV1 =
   WorldStateV1Schema.parse({

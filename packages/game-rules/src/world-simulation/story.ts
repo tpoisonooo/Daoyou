@@ -106,7 +106,26 @@ export function checkWorldStoryProtection(input: {
         );
       }
       return null;
+    case 'npc.terminal':
+      if (isProtectedActor(op.npc, catalogIndex)) {
+        return createWorldSimulationRejection(
+          'validation',
+          'story_protected_actor',
+          'A story-protected NPC cannot die',
+          context,
+        );
+      }
+      if (isSilentLocation(op.location, catalogIndex)) {
+        return createWorldSimulationRejection(
+          'validation',
+          'silent_location',
+          'An NPC cannot die inside a silent story location',
+          context,
+        );
+      }
+      return null;
     case 'stock.grow':
+    case 'cache.decay':
       return null;
     case 'assert.worldRevision':
     case 'assert.stockRevision':

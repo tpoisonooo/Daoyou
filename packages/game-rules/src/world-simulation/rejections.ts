@@ -48,6 +48,8 @@ export const WORLD_SIMULATION_REJECTION_CODES = [
   'stale_cache_revision',
   'unknown_npc_state',
   'npc_not_active',
+  'npc_location_mismatch',
+  'stale_npc_revision',
   'claimant_not_present',
   'population_insufficient',
   'population_capacity_exceeded',

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  WorldSimulationLedgerMovementV1Schema,
   applyWorldSimulationTransition,
   type WorldSimulationPlanV1,
   type WorldSimulationResultV1,
@@ -94,6 +95,30 @@ function cacheClaimOp(overrides: Record<string, unknown> = {}) {
     cacheId,
     expectedRevision: 0,
     claimant: actors.player,
+    ...overrides,
+  };
+}
+
+function cacheDecayOp(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'cache.decay',
+    cacheId,
+    expectedRevision: 0,
+    reason: 'unclaimed-timeout',
+    ...overrides,
+  };
+}
+
+function npcTerminalOp(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'npc.terminal',
+    npc: actors.changqi,
+    expectedRevision: 1,
+    fromStatus: 'active',
+    toStatus: 'dead',
+    location: foothill,
+    cause: 'patrol-disturbance-slope-fall',
+    evidenceRefs: [evidence.changqiDebt],
     ...overrides,
   };
 }
@@ -215,7 +240,16 @@ describe('pure world transition reducer', () => {
         stock.stock.location.placeId === 'foothill-pavilion',
     );
     expect(foothillStock?.amount).toBe('17');
-    expect(foothillStock?.revision).toBe(4);
+    expect(foothillStock?.revision).toBe(3);
+    expect(foothillStock?.lastSettledTick).toBe(101);
+    expect(result.ledger[0]).toMatchObject({
+      kind: 'growth',
+      reason: 'growth',
+    });
+    expect(result.ledger[1]).toMatchObject({
+      kind: 'transfer',
+      reason: 'harvest',
+    });
 
     expect(result.stateDeltas.ledger).toHaveLength(1);
     expect(result.stateDeltas.ledger[0]?.endpoint.account).toEqual({
@@ -256,6 +290,145 @@ describe('pure world transition reducer', () => {
     expect(after.world.tick).toBe(101);
     expect(worldResourceTotal(before, HERB)).toBe(123n);
     expect(worldResourceTotal(after, HERB)).toBe(125n);
+  });
+
+  it('advances each touched entity revision once per applied program', () => {
+    const state = makeState();
+    const result = expectOk(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([
+          growthOp('2'),
+          growthOp('2'),
+          transferOp(foothillHerbAccount, changqiHerb, '1'),
+          populationOp({ births: '2', deaths: '0', arrivals: '0' }),
+          populationOp({ births: '0', deaths: '1', arrivals: '1' }),
+        ]),
+        state,
+      }),
+    );
+
+    const foothillStock = result.stateDeltas.stocks.find(
+      (stock) =>
+        stock.stock.resourceId === HERB &&
+        stock.stock.location.kind === 'area' &&
+        stock.stock.location.placeId === 'foothill-pavilion',
+    );
+    expect(foothillStock?.amount).toBe('21');
+    expect(foothillStock?.revision).toBe(3);
+    expect(foothillStock?.lastSettledTick).toBe(101);
+    expect(result.stateDeltas.cohorts[0]).toMatchObject({
+      size: '222',
+      revision: 5,
+    });
+    expect(result.facts.map((fact) => fact.kind)).toEqual([
+      'stock.grown',
+      'stock.grown',
+      'stock.transferred',
+      'population.transitioned',
+      'population.transitioned',
+    ]);
+
+    const after = applyWorldSimulationDeltas(
+      parseState(state),
+      result.stateDeltas,
+    );
+    expect(
+      after.stocks.find(
+        (stock) => stock.stock.location.placeId === 'foothill-pavilion',
+      ),
+    ).toMatchObject({ amount: '21', revision: 3, lastSettledTick: 101 });
+    expect(after.cohorts[0]).toMatchObject({ size: '222', revision: 5 });
+  });
+
+  it('advances the growth settlement clock and refuses replay at the same base', () => {
+    const state = makeState();
+    const first = expectOk(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([growthOp('2')]),
+        state,
+        tick: 101,
+      }),
+    );
+    const grownStock = first.stateDeltas.stocks.find(
+      (stock) => stock.stock.location.placeId === 'foothill-pavilion',
+    );
+    expect(grownStock).toMatchObject({
+      amount: '20',
+      revision: 3,
+      lastSettledTick: 101,
+    });
+
+    const after = applyWorldSimulationDeltas(
+      parseState(state),
+      first.stateDeltas,
+    );
+    expect(after.world.tick).toBe(101);
+    expect(
+      after.stocks.find(
+        (stock) => stock.stock.location.placeId === 'foothill-pavilion',
+      )?.lastSettledTick,
+    ).toBe(101);
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([growthOp('2')]),
+        state: after,
+        tick: 101,
+        expectedWorldRevision: 7,
+      }),
+      'stale_world_revision',
+    );
+
+    const nextDay = expectOk(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([growthOp('2')]),
+        state: after,
+        tick: 102,
+      }),
+    );
+    expect(
+      nextDay.stateDeltas.stocks.find(
+        (stock) => stock.stock.location.placeId === 'foothill-pavilion',
+      )?.lastSettledTick,
+    ).toBe(102);
+  });
+
+  it('requires explicit growth and transfer ledger reasons', () => {
+    const growth = {
+      version: 1,
+      kind: 'growth',
+      from: { resourceId: HERB, account: { kind: 'mint' } },
+      to: foothillHerbAccount,
+      amount: '2',
+    };
+    expect(
+      WorldSimulationLedgerMovementV1Schema.safeParse({
+        ...growth,
+        reason: 'growth',
+      }).success,
+    ).toBe(true);
+    expect(
+      WorldSimulationLedgerMovementV1Schema.safeParse(growth).success,
+    ).toBe(false);
+    expect(
+      WorldSimulationLedgerMovementV1Schema.safeParse({
+        ...growth,
+        reason: 'harvest',
+      }).success,
+    ).toBe(false);
+    expect(
+      WorldSimulationLedgerMovementV1Schema.safeParse({
+        version: 1,
+        kind: 'transfer',
+        from: foothillHerbAccount,
+        to: changqiHerb,
+        amount: '1',
+        reason: 'growth',
+      }).success,
+    ).toBe(false);
   });
 
   it('replays identically for identical inputs and never consumes randomness', () => {
@@ -423,6 +596,35 @@ describe('pure world transition reducer', () => {
     );
   });
 
+  it('folds a same-program cache create and decay into one revision', () => {
+    const created = expectOk(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([cacheCreateOp()]),
+      }),
+    );
+    expect(created.stateDeltas.caches[0]?.revision).toBe(0);
+
+    const createdAndDecayed = expectOk(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([
+          cacheCreateOp(),
+          cacheDecayOp({ expectedRevision: 0 }),
+        ]),
+      }),
+    );
+    expect(createdAndDecayed.facts.map((fact) => fact.kind)).toEqual([
+      'cache.created',
+      'cache.decayed',
+    ]);
+    expect(createdAndDecayed.stateDeltas.caches[0]).toMatchObject({
+      cacheId,
+      status: 'decayed',
+      revision: 1,
+    });
+  });
+
   it('rejects duplicate cache creation and NPC claimants who are elsewhere', () => {
     const created = expectOk(
       runTransition({
@@ -493,6 +695,330 @@ describe('pure world transition reducer', () => {
         }),
       }),
       'silent_location',
+    );
+  });
+
+  it('terminates an active NPC with CAS, an auditable fact and no ledger movement', () => {
+    const state = makeState();
+    const before = parseState(state);
+    const result = expectOk(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([npcTerminalOp()]),
+        state,
+      }),
+    );
+
+    expect(result.facts).toEqual([
+      {
+        kind: 'npc.terminated',
+        npc: actors.changqi,
+        fromStatus: 'active',
+        toStatus: 'dead',
+        location: foothill,
+        cause: 'patrol-disturbance-slope-fall',
+        evidenceRefs: [evidence.changqiDebt],
+      },
+    ]);
+    expect(result.ledger).toEqual([]);
+    expect(result.cacheClaims).toEqual([]);
+    expect(result.stateDeltas.stocks).toEqual([]);
+    expect(result.stateDeltas.cohorts).toEqual([]);
+    expect(result.stateDeltas.caches).toEqual([]);
+    expect(result.stateDeltas.ledger).toEqual([]);
+    expect(result.stateDeltas.npcStates).toEqual([
+      {
+        version: 1,
+        worldId: TEST_WORLD_ID,
+        npc: actors.changqi,
+        status: 'dead',
+        location: foothill,
+        revision: 2,
+      },
+    ]);
+
+    const after = applyWorldSimulationDeltas(before, result.stateDeltas);
+    expect(after.npcStates).toHaveLength(2);
+    expect(
+      after.npcStates.find((npcState) => npcState.npc.id === actors.changqi.id),
+    ).toMatchObject({ status: 'dead', revision: 2 });
+    expect(
+      after.npcStates.find((npcState) => npcState.npc.id === actors.ahe.id),
+    ).toMatchObject({ status: 'active', revision: 1 });
+    expect(worldResourceTotal(after, HERB)).toBe(
+      worldResourceTotal(before, HERB),
+    );
+  });
+
+  it('rejects invalid terminal status, revision, location and protection', () => {
+    expectFailure(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([npcTerminalOp({ expectedRevision: 0 })]),
+      }),
+      'stale_npc_revision',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([npcTerminalOp({ location: town })]),
+      }),
+      'npc_location_mismatch',
+    );
+
+    const deadState = makeState({
+      npcStates: [
+        {
+          version: 1,
+          worldId: TEST_WORLD_ID,
+          npc: actors.ahe,
+          status: 'active',
+          location: foothill,
+          revision: 1,
+        },
+        {
+          version: 1,
+          worldId: TEST_WORLD_ID,
+          npc: actors.changqi,
+          status: 'dead',
+          location: foothill,
+          revision: 2,
+        },
+      ],
+    });
+    expectFailure(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([npcTerminalOp({ expectedRevision: 2 })]),
+        state: deadState,
+      }),
+      'npc_not_active',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([
+          npcTerminalOp({
+            npc: actors.ahe,
+            evidenceRefs: [evidence.storyBeatMineBaishui],
+          }),
+        ]),
+      }),
+      'story_protected_actor',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([
+          npcTerminalOp({
+            npc: { kind: 'npc', id: 'newcomer' },
+            expectedRevision: 0,
+          }),
+        ]),
+        catalog: makeCatalog({
+          actors: [
+            actors.wanqiao,
+            actors.huangfeng,
+            actors.ahe,
+            actors.changqi,
+            actors.populace,
+            actors.player,
+            { kind: 'npc', id: 'newcomer' },
+          ],
+        }),
+      }),
+      'unknown_npc_state',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([npcTerminalOp()]),
+        catalog: makeCatalog({
+          storyProtection: makeStoryProtection({
+            silentLocations: [foothill],
+          }),
+        }),
+      }),
+      'silent_location',
+    );
+
+    const applied = expectOk(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([npcTerminalOp()]),
+      }),
+    );
+    const after = applyWorldSimulationDeltas(
+      parseState(makeState()),
+      applied.stateDeltas,
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([npcTerminalOp()]),
+        state: after,
+        expectedWorldRevision: 7,
+      }),
+      'stale_world_revision',
+    );
+  });
+
+  it('decays an available cache explicitly without minting or burning stock', () => {
+    const state = makeState({
+      caches: [
+        {
+          version: 1,
+          worldId: TEST_WORLD_ID,
+          cacheId,
+          location: foothill,
+          sourceActor: actors.changqi,
+          items: changqiItems,
+          status: 'available',
+          revision: 0,
+        },
+      ],
+    });
+    const before = parseState(state);
+    const result = expectOk(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([cacheDecayOp()]),
+        state,
+      }),
+    );
+
+    expect(result.facts).toEqual([
+      {
+        kind: 'cache.decayed',
+        cacheId,
+        location: foothill,
+        items: changqiItems,
+        reason: 'unclaimed-timeout',
+      },
+    ]);
+    expect(result.ledger).toEqual([]);
+    expect(result.cacheClaims).toEqual([]);
+    expect(result.stateDeltas.caches).toEqual([
+      {
+        version: 1,
+        worldId: TEST_WORLD_ID,
+        cacheId,
+        location: foothill,
+        sourceActor: actors.changqi,
+        items: changqiItems,
+        status: 'decayed',
+        revision: 1,
+      },
+    ]);
+    expect(result.stateDeltas.npcStates).toEqual([]);
+
+    const after = applyWorldSimulationDeltas(before, result.stateDeltas);
+    expect(after.caches[0]).toMatchObject({
+      cacheId,
+      status: 'decayed',
+      revision: 1,
+    });
+    expect(after.caches[0]?.claimedBy).toBeUndefined();
+    expect(worldResourceTotal(after, HERB)).toBe(
+      worldResourceTotal(before, HERB),
+    );
+  });
+
+  it('rejects invalid cache decay status, revision, location and permission', () => {
+    const claimedState = makeState({
+      caches: [
+        {
+          version: 1,
+          worldId: TEST_WORLD_ID,
+          cacheId,
+          location: foothill,
+          sourceActor: actors.changqi,
+          items: changqiItems,
+          status: 'claimed',
+          claimedBy: actors.player,
+          revision: 1,
+        },
+      ],
+    });
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([cacheDecayOp({ expectedRevision: 1 })]),
+        state: claimedState,
+      }),
+      'cache_unavailable',
+    );
+
+    const availableState = makeState({
+      caches: [
+        {
+          version: 1,
+          worldId: TEST_WORLD_ID,
+          cacheId,
+          location: foothill,
+          sourceActor: actors.changqi,
+          items: changqiItems,
+          status: 'available',
+          revision: 0,
+        },
+      ],
+    });
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([cacheDecayOp({ expectedRevision: 1 })]),
+        state: availableState,
+      }),
+      'stale_cache_revision',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([cacheDecayOp({ cacheId: 'cache.missing' })]),
+        state: availableState,
+      }),
+      'cache_unavailable',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([cacheDecayOp()]),
+        state: availableState,
+        catalog: makeCatalog({
+          storyProtection: makeStoryProtection({
+            silentLocations: [foothill],
+          }),
+        }),
+      }),
+      'silent_location',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([cacheDecayOp()]),
+        state: availableState,
+      }),
+      'unauthorized_actor',
+    );
+
+    const applied = expectOk(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([cacheDecayOp()]),
+        state: availableState,
+      }),
+    );
+    const after = applyWorldSimulationDeltas(
+      parseState(availableState),
+      applied.stateDeltas,
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([cacheDecayOp()]),
+        state: after,
+      }),
+      'cache_unavailable',
     );
   });
 

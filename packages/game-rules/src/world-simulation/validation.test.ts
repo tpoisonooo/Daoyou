@@ -152,6 +152,30 @@ function cacheClaim(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function cacheDecay(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'cache.decay',
+    cacheId,
+    expectedRevision: 0,
+    reason: 'unclaimed-timeout',
+    ...overrides,
+  };
+}
+
+function npcTerminal(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'npc.terminal',
+    npc: actors.changqi,
+    expectedRevision: 1,
+    fromStatus: 'active',
+    toStatus: 'dead',
+    location: foothill,
+    cause: 'patrol-disturbance-slope-fall',
+    evidenceRefs: [evidence.changqiDebt],
+    ...overrides,
+  };
+}
+
 function relationUpsert(overrides: Record<string, unknown> = {}) {
   return {
     op: 'relation.upsert',
@@ -219,6 +243,15 @@ describe('static world mutation validation', () => {
       [actors.populace, makeProgram([populationTransition()])],
       [actors.ahe, makeProgram([relationUpsert()])],
       [actors.ahe, makeProgram([doctrineRevise()])],
+      [actors.changqi, makeProgram([npcTerminal()])],
+      [
+        actors.world,
+        makeProgram([
+          npcTerminal({
+            evidenceRefs: [{ source: 'content', refId: 'TN_YUE_01' }],
+          }),
+        ]),
+      ],
       [actors.wanqiao, makeProgram([scheduleCreate()])],
       [
         actors.world,
@@ -234,6 +267,8 @@ describe('static world mutation validation', () => {
           populationTransition(),
           cacheCreate(),
           cacheClaim(),
+          cacheDecay(),
+          npcTerminal(),
           relationUpsert(),
           doctrineRevise(),
           scheduleCreate(),
@@ -339,6 +374,10 @@ describe('static world mutation validation', () => {
           makeProgram([relationUpsert()]),
           'unknown_actor',
         ],
+        [actors.wanqiao, makeProgram([npcTerminal()]), 'unauthorized_actor'],
+        [actors.ahe, makeProgram([npcTerminal()]), 'unauthorized_actor'],
+        [actors.changqi, makeProgram([cacheDecay()]), 'unauthorized_actor'],
+        [actors.player, makeProgram([cacheDecay()]), 'unauthorized_actor'],
       ];
     for (const [actor, program, code] of cases) {
       expectRejection(validate({ actor, program }), code);
@@ -440,6 +479,47 @@ describe('static world mutation validation', () => {
     for (const [actor, program, code] of cases) {
       expectRejection(validate({ actor, program }), code);
     }
+  });
+
+  it('rejects unknown terminal targets, locations and duplicate transitions', () => {
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([
+          npcTerminal({ npc: { kind: 'npc', id: 'ghost' } }),
+        ]),
+      }),
+      'unknown_actor',
+    );
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([
+          npcTerminal({
+            location: {
+              kind: 'area',
+              areaId: 'TN_YUE_01',
+              placeId: 'reed-berth',
+            },
+          }),
+        ]),
+      }),
+      'unknown_location',
+    );
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([npcTerminal(), npcTerminal()]),
+      }),
+      'duplicate_identifier',
+    );
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([cacheDecay(), cacheDecay()]),
+      }),
+      'duplicate_identifier',
+    );
   });
 
   it('rejects mint sources, non-destructible burn targets and disallowed reasons', () => {
@@ -592,6 +672,17 @@ describe('static world mutation validation', () => {
       'budget_exceeded',
     );
 
+    const nineTerminals = Array.from({ length: 9 }, (_, index) =>
+      npcTerminal({ npc: { kind: 'npc', id: `npc.${index}` } }),
+    );
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram(nineTerminals),
+      }),
+      'budget_exceeded',
+    );
+
     expectRejection(
       validate({
         actor: actors.wanqiao,
@@ -644,6 +735,27 @@ describe('static world mutation validation', () => {
       [
         actors.populace,
         makeProgram([populationTransition()]),
+        'silent_location',
+        silentCatalog,
+      ],
+      [
+        actors.world,
+        makeProgram([npcTerminal({ npc: actors.ahe })]),
+        'story_protected_actor',
+      ],
+      [
+        actors.ahe,
+        makeProgram([
+          npcTerminal({
+            npc: actors.ahe,
+            evidenceRefs: [evidence.storyBeatMineBaishui],
+          }),
+        ]),
+        'story_protected_actor',
+      ],
+      [
+        actors.world,
+        makeProgram([npcTerminal({ location: ferry })]),
         'silent_location',
         silentCatalog,
       ],
@@ -722,6 +834,29 @@ describe('static world mutation validation', () => {
             }),
           ]),
           'evidence_unknown',
+        ],
+        [
+          actors.changqi,
+          makeProgram([npcTerminal({ evidenceRefs: unknownEvidence })]),
+          'evidence_unknown',
+        ],
+        [
+          actors.changqi,
+          makeProgram([
+            npcTerminal({
+              evidenceRefs: [{ source: 'proposal', refId: 'proposal.001' }],
+            }),
+          ]),
+          'evidence_invalid_source',
+        ],
+        [
+          actors.changqi,
+          makeProgram([
+            npcTerminal({
+              evidenceRefs: [evidence.changqiDebt, evidence.changqiDebt],
+            }),
+          ]),
+          'evidence_duplicate',
         ],
       ];
     for (const [actor, program, code] of cases) {

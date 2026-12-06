@@ -100,14 +100,16 @@ function refineMovementEndpoints(
   }
 }
 
-export const WorldSimulationLedgerMovementV1Schema = z
+export const WORLD_SIMULATION_GROWTH_LEDGER_REASON = 'growth' as const;
+
+const WorldSimulationTransferMovementV1Schema = z
   .strictObject({
     version: z.literal(1),
-    kind: z.enum(['transfer', 'growth']),
+    kind: z.literal('transfer'),
     from: WorldResourceLedgerAccountRefSchema,
     to: WorldResourceLedgerAccountRefSchema,
     amount: WorldMutationAmountSchema,
-    reason: z.enum(WORLD_STOCK_TRANSFER_REASONS).optional(),
+    reason: z.enum(WORLD_STOCK_TRANSFER_REASONS),
   })
   .superRefine((movement, ctx) => {
     if (movement.from.resourceId !== movement.to.resourceId) {
@@ -117,39 +119,50 @@ export const WorldSimulationLedgerMovementV1Schema = z
         path: ['to', 'resourceId'],
       });
     }
-    if (movement.kind === 'growth') {
-      if (movement.from.account.kind !== 'mint') {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Growth must originate from the mint account',
-          path: ['from', 'account', 'kind'],
-        });
-      }
-      if (movement.to.account.kind !== 'location') {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Growth must land in a location stock',
-          path: ['to', 'account', 'kind'],
-        });
-      }
-      if (movement.reason !== undefined) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'Growth does not carry a transfer reason',
-          path: ['reason'],
-        });
-      }
-      return;
-    }
-    if (movement.reason === undefined) {
+    refineMovementEndpoints(movement.from, movement.to, ctx);
+  });
+
+const WorldSimulationGrowthMovementV1Schema = z
+  .strictObject({
+    version: z.literal(1),
+    kind: z.literal('growth'),
+    from: WorldResourceLedgerAccountRefSchema,
+    to: WorldResourceLedgerAccountRefSchema,
+    amount: WorldMutationAmountSchema,
+    reason: z.literal(WORLD_SIMULATION_GROWTH_LEDGER_REASON),
+  })
+  .superRefine((movement, ctx) => {
+    if (movement.from.resourceId !== movement.to.resourceId) {
       ctx.addIssue({
         code: 'custom',
-        message: 'A stock transfer requires a reason',
-        path: ['reason'],
+        message: 'A ledger movement must preserve the resource kind',
+        path: ['to', 'resourceId'],
       });
     }
     refineMovementEndpoints(movement.from, movement.to, ctx);
+    if (movement.from.account.kind !== 'mint') {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Growth must originate from the mint account',
+        path: ['from', 'account', 'kind'],
+      });
+    }
+    if (movement.to.account.kind !== 'location') {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Growth must land in a location stock',
+        path: ['to', 'account', 'kind'],
+      });
+    }
   });
+
+export const WorldSimulationLedgerMovementV1Schema = z.discriminatedUnion(
+  'kind',
+  [
+    WorldSimulationTransferMovementV1Schema,
+    WorldSimulationGrowthMovementV1Schema,
+  ],
+);
 
 export const WorldSimulationCacheClaimV1Schema = z.strictObject({
   version: z.literal(1),
@@ -224,7 +237,10 @@ type WorkingState = {
   changedStocks: Set<string>;
   changedCohorts: Set<string>;
   changedCaches: Set<string>;
+  createdCaches: Set<string>;
+  changedNpcStates: Set<string>;
   changedRelations: Set<string>;
+  createdRelations: Set<string>;
   changedLedger: Set<string>;
   newDoctrines: WorldDoctrineRevisionV1[];
   newSchedules: WorldSimulationScheduleV1[];
@@ -247,10 +263,6 @@ function rejection(
   context: { opIndex: number; op: WorldMutationProgramV1['ops'][number]['op'] },
 ): WorldSimulationRejection {
   return createWorldSimulationRejection('apply', code, message, context);
-}
-
-function nextRevision(value: number): number | null {
-  return value >= Number.MAX_SAFE_INTEGER ? null : value + 1;
 }
 
 function activeNpcState(
@@ -380,8 +392,7 @@ function writeEndpointAmount(
         opContext,
       );
     }
-    const revision = nextRevision(stock.revision);
-    if (revision === null) {
+    if (stock.revision >= Number.MAX_SAFE_INTEGER) {
       return rejection(
         'stock_revision_overflow',
         'Stock revision overflow',
@@ -391,7 +402,6 @@ function writeEndpointAmount(
     working.stocks.set(key, {
       ...stock,
       amount: formatWorldAmount(amount),
-      revision,
     });
     working.changedStocks.add(key);
     return null;
@@ -525,8 +535,7 @@ function applyGrowth(
       opContext,
     );
   }
-  const revision = nextRevision(stock.revision);
-  if (revision === null) {
+  if (stock.revision >= Number.MAX_SAFE_INTEGER) {
     return rejection(
       'stock_revision_overflow',
       'Stock revision overflow',
@@ -537,7 +546,7 @@ function applyGrowth(
   working.stocks.set(key, {
     ...stock,
     amount: formatWorldAmount(amountAfter),
-    revision,
+    lastSettledTick: context.tick,
   });
   working.changedStocks.add(key);
   working.facts.push({
@@ -555,6 +564,7 @@ function applyGrowth(
       account: { kind: 'location', location: op.stock.location },
     },
     amount: op.amount,
+    reason: WORLD_SIMULATION_GROWTH_LEDGER_REASON,
   });
   return null;
 }
@@ -620,8 +630,7 @@ function applyPopulation(
       opContext,
     );
   }
-  const revision = nextRevision(cohort.revision);
-  if (revision === null) {
+  if (cohort.revision >= Number.MAX_SAFE_INTEGER) {
     return rejection(
       'revision_overflow',
       'Cohort revision overflow',
@@ -631,7 +640,6 @@ function applyPopulation(
   working.cohorts.set(key, {
     ...cohort,
     size: formatWorldAmount(after),
-    revision,
   });
   working.changedCohorts.add(key);
   working.facts.push({
@@ -672,10 +680,120 @@ function applyCacheCreate(
   };
   working.caches.set(op.cacheId, cache);
   working.changedCaches.add(op.cacheId);
+  working.createdCaches.add(op.cacheId);
   working.facts.push({
     kind: 'cache.created',
     cacheId: op.cacheId,
     location: op.location,
+  });
+  return null;
+}
+
+function applyNpcTerminal(
+  op: Extract<WorldMutationProgramV1['ops'][number], { op: 'npc.terminal' }>,
+  opIndex: number,
+  context: ApplyContext,
+  working: WorkingState,
+): WorldSimulationRejection | null {
+  const opContext = { opIndex, op: op.op } as const;
+  const key = worldActorKey(op.npc);
+  const npcState = working.npcStates.get(key);
+  if (!npcState) {
+    return rejection(
+      'unknown_npc_state',
+      `No world state exists for ${key}`,
+      opContext,
+    );
+  }
+  if (npcState.status !== op.fromStatus) {
+    return rejection(
+      'npc_not_active',
+      `${key} is ${npcState.status}`,
+      opContext,
+    );
+  }
+  if (npcState.revision !== op.expectedRevision) {
+    return rejection(
+      'stale_npc_revision',
+      `NPC ${key} is at revision ${npcState.revision}`,
+      opContext,
+    );
+  }
+  if (worldLocationKey(npcState.location) !== worldLocationKey(op.location)) {
+    return rejection(
+      'npc_location_mismatch',
+      `NPC ${key} is not at the terminal location`,
+      opContext,
+    );
+  }
+  if (npcState.revision >= Number.MAX_SAFE_INTEGER) {
+    return rejection('revision_overflow', 'NPC revision overflow', opContext);
+  }
+  working.npcStates.set(key, {
+    ...npcState,
+    status: op.toStatus,
+    location: op.location,
+  });
+  working.changedNpcStates.add(key);
+  working.facts.push({
+    kind: 'npc.terminated',
+    npc: op.npc,
+    fromStatus: op.fromStatus,
+    toStatus: op.toStatus,
+    location: op.location,
+    cause: op.cause,
+    evidenceRefs: op.evidenceRefs,
+  });
+  return null;
+}
+
+function applyCacheDecay(
+  op: Extract<WorldMutationProgramV1['ops'][number], { op: 'cache.decay' }>,
+  opIndex: number,
+  context: ApplyContext,
+  working: WorkingState,
+): WorldSimulationRejection | null {
+  const opContext = { opIndex, op: op.op } as const;
+  const cache = working.caches.get(op.cacheId);
+  if (!cache || cache.status !== 'available') {
+    return rejection(
+      'cache_unavailable',
+      `Cache ${op.cacheId} is not available`,
+      opContext,
+    );
+  }
+  if (
+    context.catalogIndex.silentLocationKeys.has(
+      worldLocationKey(cache.location),
+    )
+  ) {
+    return rejection(
+      'silent_location',
+      'A cache cannot decay inside a silent story location',
+      opContext,
+    );
+  }
+  if (cache.revision !== op.expectedRevision) {
+    return rejection(
+      'stale_cache_revision',
+      `Cache ${op.cacheId} is at revision ${cache.revision}`,
+      opContext,
+    );
+  }
+  if (cache.revision >= Number.MAX_SAFE_INTEGER) {
+    return rejection('revision_overflow', 'Cache revision overflow', opContext);
+  }
+  working.caches.set(op.cacheId, {
+    ...cache,
+    status: 'decayed',
+  });
+  working.changedCaches.add(op.cacheId);
+  working.facts.push({
+    kind: 'cache.decayed',
+    cacheId: op.cacheId,
+    location: cache.location,
+    items: cache.items,
+    reason: op.reason,
   });
   return null;
 }
@@ -746,15 +864,13 @@ function applyCacheClaim(
       );
     }
   }
-  const revision = nextRevision(cache.revision);
-  if (revision === null) {
+  if (cache.revision >= Number.MAX_SAFE_INTEGER) {
     return rejection('revision_overflow', 'Cache revision overflow', opContext);
   }
   working.caches.set(op.cacheId, {
     ...cache,
     status: 'claimed',
     claimedBy: op.claimant,
-    revision,
   });
   working.changedCaches.add(op.cacheId);
   working.facts.push({
@@ -798,8 +914,7 @@ function applyRelation(
       opContext,
     );
   }
-  const revision = existing ? nextRevision(existing.revision) : 1;
-  if (revision === null) {
+  if (existing && existing.revision >= Number.MAX_SAFE_INTEGER) {
     return rejection(
       'revision_overflow',
       'Relation revision overflow',
@@ -812,16 +927,19 @@ function applyRelation(
     npc: op.npc,
     player: op.player,
     scores: op.scores,
-    revision,
+    revision: existing ? existing.revision : 0,
     evidenceRefs: op.evidenceRefs,
   };
   working.relations.set(key, relation);
   working.changedRelations.add(key);
+  if (!existing) {
+    working.createdRelations.add(key);
+  }
   working.facts.push({
     kind: 'relation.updated',
     npc: op.npc,
     player: op.player,
-    revision,
+    revision: existing ? existing.revision + 1 : 1,
   });
   return null;
 }
@@ -1031,6 +1149,10 @@ function applyOperation(
       return applyCacheCreate(op, opIndex, context, working);
     case 'cache.claim':
       return applyCacheClaim(op, opIndex, context, working);
+    case 'cache.decay':
+      return applyCacheDecay(op, opIndex, context, working);
+    case 'npc.terminal':
+      return applyNpcTerminal(op, opIndex, context, working);
     case 'relation.upsert':
       return applyRelation(op, opIndex, context, working);
     case 'doctrine.revise':
@@ -1047,6 +1169,7 @@ function buildDeltas(
   const stocks = [...working.changedStocks]
     .map((key) => working.stocks.get(key))
     .filter((stock): stock is WorldLocationStockV1 => stock !== undefined)
+    .map((stock) => ({ ...stock, revision: stock.revision + 1 }))
     .sort((left, right) =>
       compareWorldSimulationKeys(
         worldStockKey(left.stock),
@@ -1056,6 +1179,7 @@ function buildDeltas(
   const cohorts = [...working.changedCohorts]
     .map((key) => working.cohorts.get(key))
     .filter((cohort): cohort is WorldPopulationCohortV1 => cohort !== undefined)
+    .map((cohort) => ({ ...cohort, revision: cohort.revision + 1 }))
     .sort((left, right) =>
       compareWorldSimulationKeys(
         worldCohortKey(left.cohort),
@@ -1065,8 +1189,29 @@ function buildDeltas(
   const caches = [...working.changedCaches]
     .map((key) => working.caches.get(key))
     .filter((cache): cache is WorldCacheV1 => cache !== undefined)
+    .map((cache) => ({
+      ...cache,
+      revision: working.createdCaches.has(cache.cacheId)
+        ? cache.status === 'available'
+          ? 0
+          : 1
+        : cache.revision + 1,
+    }))
     .sort((left, right) =>
       compareWorldSimulationKeys(left.cacheId, right.cacheId),
+    );
+  const npcStates = [...working.changedNpcStates]
+    .map((key) => working.npcStates.get(key))
+    .filter((npcState): npcState is WorldNpcStateV1 => npcState !== undefined)
+    .map((npcState) => ({
+      ...npcState,
+      revision: npcState.revision + 1,
+    }))
+    .sort((left, right) =>
+      compareWorldSimulationKeys(
+        worldActorKey(left.npc),
+        worldActorKey(right.npc),
+      ),
     );
   const relations = [...working.changedRelations]
     .map((key) => working.relations.get(key))
@@ -1074,6 +1219,14 @@ function buildDeltas(
       (relation): relation is WorldNpcPlayerRelationV1 =>
         relation !== undefined,
     )
+    .map((relation) => ({
+      ...relation,
+      revision: working.createdRelations.has(
+        worldRelationKey(relation.npc, relation.player),
+      )
+        ? 1
+        : relation.revision + 1,
+    }))
     .sort((left, right) =>
       compareWorldSimulationKeys(
         worldRelationKey(left.npc, left.player),
@@ -1098,6 +1251,7 @@ function buildDeltas(
     stocks,
     cohorts,
     caches,
+    npcStates,
     relations,
     doctrines: working.newDoctrines,
     schedules: working.newSchedules,
@@ -1200,7 +1354,7 @@ export function applyWorldSimulationTransition(
     stocks: new Map(stateIndex.stocks),
     cohorts: new Map(stateIndex.cohorts),
     caches: new Map(stateIndex.caches),
-    npcStates: stateIndex.npcStates,
+    npcStates: new Map(stateIndex.npcStates),
     relations: new Map(stateIndex.relations),
     doctrines: [...stateIndex.doctrines],
     doctrineIds: new Set(stateIndex.doctrineIds),
@@ -1209,7 +1363,10 @@ export function applyWorldSimulationTransition(
     changedStocks: new Set(),
     changedCohorts: new Set(),
     changedCaches: new Set(),
+    createdCaches: new Set(),
+    changedNpcStates: new Set(),
     changedRelations: new Set(),
+    createdRelations: new Set(),
     changedLedger: new Set(),
     newDoctrines: [],
     newSchedules: [],
