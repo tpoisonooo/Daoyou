@@ -112,7 +112,7 @@ function toNpcState(row: NpcStateRow): WorldNpcStateV1 {
   });
 }
 
-function toNpcPlayerRelation(
+export function toWorldNpcPlayerRelation(
   row: NpcPlayerRelationRow,
 ): WorldNpcPlayerRelationV1 {
   return WorldNpcPlayerRelationV1Schema.parse({
@@ -453,7 +453,7 @@ export async function getNpcPlayerRelation(
       ),
     )
     .limit(1);
-  return row ? toNpcPlayerRelation(row) : null;
+  return row ? toWorldNpcPlayerRelation(row) : null;
 }
 
 export async function listNpcPlayerRelations(
@@ -468,7 +468,7 @@ export async function listNpcPlayerRelations(
       asc(worldSimulationNpcPlayerRelations.npcActorKey),
       asc(worldSimulationNpcPlayerRelations.playerId),
     );
-  return rows.map(toNpcPlayerRelation);
+  return rows.map(toWorldNpcPlayerRelation);
 }
 
 export async function lockNpcPlayerRelation(
@@ -497,7 +497,7 @@ export async function lockNpcPlayerRelation(
       `${worldId}/${npcActorKey}/${playerRef.id}`,
     );
   }
-  return toNpcPlayerRelation(row);
+  return toWorldNpcPlayerRelation(row);
 }
 
 /**
@@ -550,7 +550,7 @@ export async function upsertNpcPlayerRelationCas(
         ],
       })
       .returning();
-    if (inserted) return toNpcPlayerRelation(inserted);
+    if (inserted) return toWorldNpcPlayerRelation(inserted);
     throw new WorldSimulationConflictError(
       'npc player relation',
       `${input.worldId}/${npcActorKey}/${playerRef.id}`,
@@ -590,7 +590,7 @@ export async function upsertNpcPlayerRelationCas(
       'expected revision no longer matches the stored relation',
     );
   }
-  return toNpcPlayerRelation(row);
+  return toWorldNpcPlayerRelation(row);
 }
 
 /** Doctrine revisions are immutable audit records; duplicates must be identical. */

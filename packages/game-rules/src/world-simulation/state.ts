@@ -8,6 +8,7 @@ import {
   WorldLocationStockV1Schema,
   WorldNpcPlayerRelationV1Schema,
   WorldNpcStateV1Schema,
+  WorldPlayerActorRefSchema,
   WorldPopulationCohortV1Schema,
   WorldResourceLedgerAccountRefSchema,
   WorldRevisionSchema,
@@ -395,7 +396,9 @@ export function validateWorldSimulationState(
     if (
       cache.claimedBy &&
       cache.claimedBy.kind !== 'world' &&
-      !catalogIndex.actorKeys.has(worldActorKey(cache.claimedBy))
+      (cache.claimedBy.kind === 'player'
+        ? !WorldPlayerActorRefSchema.safeParse(cache.claimedBy).success
+        : !catalogIndex.actorKeys.has(worldActorKey(cache.claimedBy)))
     ) {
       return stateRejection(`Cache[${index}] references an unknown claimant`);
     }
@@ -423,8 +426,8 @@ export function validateWorldSimulationState(
     if (!catalogIndex.actorKeys.has(worldActorKey(relation.npc))) {
       return stateRejection(`Relation[${index}] references an unknown NPC`);
     }
-    if (!catalogIndex.actorKeys.has(worldActorKey(relation.player))) {
-      return stateRejection(`Relation[${index}] references an unknown player`);
+    if (!WorldPlayerActorRefSchema.safeParse(relation.player).success) {
+      return stateRejection(`Relation[${index}] references an invalid player`);
     }
   }
 

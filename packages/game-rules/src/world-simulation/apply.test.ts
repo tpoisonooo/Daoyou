@@ -822,7 +822,6 @@ describe('pure world transition reducer', () => {
             actors.ahe,
             actors.changqi,
             actors.populace,
-            actors.player,
             { kind: 'npc', id: 'newcomer' },
           ],
         }),

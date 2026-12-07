@@ -722,6 +722,13 @@
       "when": 1796573433383,
       "tag": "0103_world_simulation_executor_v1",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1796636248501,
+      "tag": "0104_world_simulation_player_state_v1",
+      "breakpoints": true
     }
   ]
 }
