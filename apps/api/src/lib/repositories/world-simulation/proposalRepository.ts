@@ -3,10 +3,19 @@ import {
   type WorldTransitionVerdictRecordV1,
 } from '@daoyou/contracts/world-simulation';
 import {
+  WorldIdempotencyKeySchema,
+  WorldMutationProgramV1Schema,
+  WorldProgramHashSchema,
+  WorldRevisionSchema,
+  WorldSystemActorRefSchema,
+  WorldTickSchema,
+  WorldTransitionIntentSchema,
   WorldTransitionProposalV1Schema,
+  WorldWorldIdSchema,
   canonicalizeWorldSimulationJson,
   type WorldTransitionProposalV1,
 } from '@daoyou/game-domain/world-simulation';
+import { z } from 'zod';
 import type {
   DbExecutor,
   DbTransaction,
@@ -44,23 +53,61 @@ type ProposalRow = typeof worldSimulationProposals.$inferSelect;
 type VerdictRow = typeof worldSimulationVerdicts.$inferSelect;
 
 export interface ClaimedWorldProposal {
-  proposal: WorldTransitionProposalV1;
+  proposal: WorldProposalV1;
   claimedBy: string;
   leaseUntil: Date;
   attempts: number;
 }
 
-function canonicalProposal(proposal: WorldTransitionProposalV1): string {
+/**
+ * Internal-only proposal shape for deterministic system/world events. The
+ * public proposal schema deliberately rejects the world actor; callers of this
+ * schema must be server-side executors and must never expose it to players or
+ * agents. The persisted actor is always world:<worldId>.
+ */
+export const WorldSystemTransitionProposalV1Schema = z
+  .strictObject({
+    version: z.literal(1),
+    kind: z.literal('world.transition.proposed'),
+    proposalId: z.uuid(),
+    worldId: WorldWorldIdSchema,
+    tick: WorldTickSchema,
+    baseWorldRevision: WorldRevisionSchema,
+    actor: WorldSystemActorRefSchema,
+    intent: WorldTransitionIntentSchema,
+    originalProgram: WorldMutationProgramV1Schema,
+    originalProgramHash: WorldProgramHashSchema,
+    idempotencyKey: WorldIdempotencyKeySchema,
+    createdAt: z.iso.datetime({ offset: true }),
+  })
+  .superRefine((proposal, ctx) => {
+    if (proposal.actor.id !== proposal.worldId) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A system proposal must act as its own world',
+        path: ['actor', 'id'],
+      });
+    }
+  });
+
+export type WorldSystemTransitionProposalV1 = z.infer<
+  typeof WorldSystemTransitionProposalV1Schema
+>;
+export type WorldProposalV1 =
+  | WorldTransitionProposalV1
+  | WorldSystemTransitionProposalV1;
+
+function canonicalProposal(proposal: WorldProposalV1): string {
   return canonicalizeWorldSimulationJson({
     ...proposal,
     createdAt: new Date(proposal.createdAt).toISOString(),
   });
 }
 
-function toProposal(row: ProposalRow): WorldTransitionProposalV1 {
-  return WorldTransitionProposalV1Schema.parse({
+function toProposal(row: ProposalRow): WorldProposalV1 {
+  const proposal = {
     version: row.modelVersion,
-    kind: 'world.transition.proposed',
+    kind: 'world.transition.proposed' as const,
     proposalId: row.proposalId,
     worldId: row.worldId,
     tick: worldTickFromDb(row.tick),
@@ -71,7 +118,10 @@ function toProposal(row: ProposalRow): WorldTransitionProposalV1 {
     originalProgramHash: row.originalProgramHash,
     idempotencyKey: row.idempotencyKey,
     createdAt: row.createdAt.toISOString(),
-  });
+  };
+  return row.actor.kind === 'world'
+    ? WorldSystemTransitionProposalV1Schema.parse(proposal)
+    : WorldTransitionProposalV1Schema.parse(proposal);
 }
 
 function toVerdictRecord(row: VerdictRow): WorldTransitionVerdictRecordV1 {
@@ -111,7 +161,7 @@ function canonicalVerdictRecord(record: WorldTransitionVerdictRecordV1): string 
 export async function getProposal(
   executor: DbExecutor,
   proposalId: string,
-): Promise<WorldTransitionProposalV1 | null> {
+): Promise<WorldProposalV1 | null> {
   const [row] = await executor
     .select()
     .from(worldSimulationProposals)
@@ -120,21 +170,13 @@ export async function getProposal(
   return row ? toProposal(row) : null;
 }
 
-/**
- * Idempotent proposal insert keyed by (worldId, idempotencyKey). Re-submitting
- * the same proposal returns the stored row; any content drift is a conflict.
- */
-export async function insertProposalIdempotent(
+async function insertProposalRow(
   executor: DbExecutor,
-  proposal: WorldTransitionProposalV1,
+  parsed: WorldProposalV1,
 ): Promise<{
   created: boolean;
-  proposal: WorldTransitionProposalV1;
+  proposal: WorldProposalV1;
 }> {
-  const parsed = WorldTransitionProposalV1Schema.parse(proposal);
-  if (parsed.actor.kind === 'world') {
-    throw new Error('The world actor cannot submit transition proposals');
-  }
   const actor = parsed.actor;
   const [inserted] = await executor
     .insert(worldSimulationProposals)
@@ -189,6 +231,49 @@ export async function insertProposalIdempotent(
     );
   }
   throw new Error('Proposal insert was ignored without an existing row');
+}
+
+/**
+ * Idempotent public/agent proposal insert keyed by (worldId, idempotencyKey).
+ * Re-submitting the same proposal returns the stored row; any content drift is
+ * a conflict. The world actor is reserved for the internal system path.
+ */
+export async function insertProposalIdempotent(
+  executor: DbExecutor,
+  proposal: WorldTransitionProposalV1,
+): Promise<{
+  created: boolean;
+  proposal: WorldTransitionProposalV1;
+}> {
+  const parsed = WorldTransitionProposalV1Schema.parse(proposal);
+  if (parsed.actor.kind === 'world') {
+    throw new Error('The world actor cannot submit transition proposals');
+  }
+  const result = await insertProposalRow(executor, parsed);
+  return {
+    created: result.created,
+    proposal: result.proposal as WorldTransitionProposalV1,
+  };
+}
+
+/**
+ * Internal system/world proposal insert. Deterministic growth, clock and
+ * terminal programs use actor world:<worldId>; the caller must never route
+ * player or agent input through this function.
+ */
+export async function insertSystemProposalIdempotent(
+  executor: DbExecutor,
+  proposal: WorldSystemTransitionProposalV1,
+): Promise<{
+  created: boolean;
+  proposal: WorldSystemTransitionProposalV1;
+}> {
+  const parsed = WorldSystemTransitionProposalV1Schema.parse(proposal);
+  const result = await insertProposalRow(executor, parsed);
+  return {
+    created: result.created,
+    proposal: result.proposal as WorldSystemTransitionProposalV1,
+  };
 }
 
 /**

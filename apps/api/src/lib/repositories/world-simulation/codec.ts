@@ -81,3 +81,12 @@ export function worldResourceLedgerAccountKeyOf(
 ): string {
   return worldResourceLedgerAccountKey(account);
 }
+
+/** Locale-independent key ordering shared by deterministic world readers. */
+export function compareWorldSimulationKeys(
+  left: string,
+  right: string,
+): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}

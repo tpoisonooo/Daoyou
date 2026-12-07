@@ -19,6 +19,18 @@ export class WorldSimulationConflictError extends Error {
   }
 }
 
+/** Stored rows cannot be assembled into an unambiguous world state. */
+export class WorldSimulationIntegrityError extends Error {
+  constructor(
+    readonly entity: string,
+    readonly key: string,
+    readonly detail: string,
+  ) {
+    super(`${entity} integrity error: ${key} (${detail})`);
+    this.name = 'WorldSimulationIntegrityError';
+  }
+}
+
 export function isWorldSimulationUniqueViolation(error: unknown): boolean {
   return (
     typeof error === 'object' &&

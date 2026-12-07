@@ -34,7 +34,7 @@ import {
 import {
   insertLedgerEntry,
   type WorldLedgerMovement,
-  type WorldStockTransferReason,
+  type WorldLedgerReason,
 } from './ledgerRepository.js';
 import { getProposal, getVerdictForProposal } from './proposalRepository.js';
 import { getWorldState } from './worldStateRepository.js';
@@ -46,7 +46,7 @@ export interface WorldReceiptLedgerMovement {
   from: WorldResourceLedgerAccountRef;
   to: WorldResourceLedgerAccountRef;
   amount: string;
-  reason: WorldStockTransferReason;
+  reason: WorldLedgerReason;
 }
 
 export interface WorldTransitionReceiptInput {
@@ -209,21 +209,50 @@ function assertReceiptFacts(input: WorldTransitionReceiptInput) {
     movementEntryIds.add(movement.entryId);
   }
   input.facts.forEach((fact, factIndex) => {
-    if (fact.kind !== 'stock.transferred') return;
     const movement = input.ledgerTransfers.find(
       (candidate) => candidate.factIndex === factIndex,
     );
-    if (
-      !movement ||
-      movement.resourceId !== fact.from.resourceId ||
-      !sameWorldResourceLedgerAccount(movement.from, fact.from) ||
-      !sameWorldResourceLedgerAccount(movement.to, fact.to) ||
-      movement.amount !== fact.amount ||
-      movement.reason !== fact.reason
-    ) {
-      throw new Error(
-        'Every stock transfer fact requires a matching ledger transfer',
-      );
+    if (fact.kind === 'stock.transferred') {
+      if (
+        !movement ||
+        movement.reason === 'growth' ||
+        movement.resourceId !== fact.from.resourceId ||
+        !sameWorldResourceLedgerAccount(movement.from, fact.from) ||
+        !sameWorldResourceLedgerAccount(movement.to, fact.to) ||
+        movement.amount !== fact.amount ||
+        movement.reason !== fact.reason
+      ) {
+        throw new Error(
+          'Every stock transfer fact requires a matching ledger transfer',
+        );
+      }
+      return;
+    }
+    if (fact.kind === 'stock.grown') {
+      const expectedFrom = {
+        resourceId: fact.stock.resourceId,
+        account: { kind: 'mint' as const },
+      };
+      const expectedTo = {
+        resourceId: fact.stock.resourceId,
+        account: { kind: 'location' as const, location: fact.stock.location },
+      };
+      if (
+        !movement ||
+        movement.reason !== 'growth' ||
+        movement.resourceId !== fact.stock.resourceId ||
+        !sameWorldResourceLedgerAccount(movement.from, expectedFrom) ||
+        !sameWorldResourceLedgerAccount(movement.to, expectedTo) ||
+        movement.amount !== fact.amount
+      ) {
+        throw new Error(
+          'Every stock growth fact requires a matching growth ledger entry',
+        );
+      }
+      return;
+    }
+    if (movement) {
+      throw new Error('Only stock movement facts can produce ledger entries');
     }
   });
 }

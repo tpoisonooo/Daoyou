@@ -30,8 +30,9 @@ import {
   worldSimulationNpcPlayerRelations,
   worldSimulationNpcStates,
 } from '@server/lib/drizzle/schema.js';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import {
+  compareWorldSimulationKeys,
   worldActorKeyOf,
   worldLocationKeyOf,
   worldRevisionFromDb,
@@ -39,6 +40,7 @@ import {
 } from './codec.js';
 import {
   WorldSimulationConflictError,
+  WorldSimulationIntegrityError,
   WorldSimulationNotFoundError,
 } from './errors.js';
 
@@ -230,6 +232,19 @@ export async function getActorByKey(
   return row ? toActorRow(row) : null;
 }
 
+/** Deterministic catalog input; actor keys are the stable identity order. */
+export async function listActorRows(
+  executor: DbExecutor,
+  worldId: string,
+): Promise<WorldActorRow[]> {
+  const rows = await executor
+    .select()
+    .from(worldSimulationActors)
+    .where(eq(worldSimulationActors.worldId, worldId))
+    .orderBy(asc(worldSimulationActors.actorKey));
+  return rows.map(toActorRow);
+}
+
 export async function insertActorIfAbsent(
   executor: DbExecutor,
   input: WorldActorSeedInput,
@@ -303,6 +318,18 @@ export async function getNpcState(
   return row ? toNpcState(row) : null;
 }
 
+export async function listNpcStates(
+  executor: DbExecutor,
+  worldId: string,
+): Promise<WorldNpcStateV1[]> {
+  const rows = await executor
+    .select()
+    .from(worldSimulationNpcStates)
+    .where(eq(worldSimulationNpcStates.worldId, worldId))
+    .orderBy(asc(worldSimulationNpcStates.npcActorKey));
+  return rows.map(toNpcState);
+}
+
 export async function insertNpcStateIfAbsent(
   executor: DbExecutor,
   state: WorldNpcStateV1,
@@ -367,10 +394,14 @@ export async function updateNpcStateCas(
     worldId: string;
     npc: WorldNpcActorRef;
     expectedRevision: number;
+    revision: number;
     status: WorldNpcStateV1['status'];
     location: WorldLocationRef;
   },
-): Promise<WorldNpcStateV1 | null> {
+): Promise<WorldNpcStateV1> {
+  if (input.revision !== input.expectedRevision + 1) {
+    throw new Error('NPC state delta must advance the revision exactly once');
+  }
   const npcActorKey = worldActorKeyOf(input.npc);
   const location = WorldLocationRefSchema.parse(input.location);
   const [row] = await tx
@@ -379,7 +410,7 @@ export async function updateNpcStateCas(
       status: input.status,
       locationKey: worldLocationKeyOf(location),
       location,
-      revision: sql`${worldSimulationNpcStates.revision} + 1`,
+      revision: worldRevisionToDb(input.revision),
       updatedAt: new Date(),
     })
     .where(
@@ -393,7 +424,14 @@ export async function updateNpcStateCas(
       ),
     )
     .returning();
-  return row ? toNpcState(row) : null;
+  if (!row) {
+    throw new WorldSimulationConflictError(
+      'npc state',
+      `${input.worldId}/${npcActorKey}`,
+      'expected revision no longer matches the stored NPC state',
+    );
+  }
+  return toNpcState(row);
 }
 
 export async function getNpcPlayerRelation(
@@ -416,6 +454,21 @@ export async function getNpcPlayerRelation(
     )
     .limit(1);
   return row ? toNpcPlayerRelation(row) : null;
+}
+
+export async function listNpcPlayerRelations(
+  executor: DbExecutor,
+  worldId: string,
+): Promise<WorldNpcPlayerRelationV1[]> {
+  const rows = await executor
+    .select()
+    .from(worldSimulationNpcPlayerRelations)
+    .where(eq(worldSimulationNpcPlayerRelations.worldId, worldId))
+    .orderBy(
+      asc(worldSimulationNpcPlayerRelations.npcActorKey),
+      asc(worldSimulationNpcPlayerRelations.playerId),
+    );
+  return rows.map(toNpcPlayerRelation);
 }
 
 export async function lockNpcPlayerRelation(
@@ -449,8 +502,7 @@ export async function lockNpcPlayerRelation(
 
 /**
  * Create-or-CAS relation update. A new relation starts at revision 1 to match
- * the merged rules reducer; updates increment the revision and require the
- * caller's expected revision.
+ * the merged rules reducer; updates write the caller's exact final revision.
  */
 export async function upsertNpcPlayerRelationCas(
   tx: DbTransaction,
@@ -461,8 +513,9 @@ export async function upsertNpcPlayerRelationCas(
     scores: WorldRelationScores;
     evidenceRefs: WorldKnowledgeRef[];
     expectedRevision: number;
+    revision: number;
   },
-): Promise<WorldNpcPlayerRelationV1 | null> {
+): Promise<WorldNpcPlayerRelationV1> {
   const npcActorKey = worldActorKeyOf(input.npc);
   const playerRef = WorldPlayerActorRefSchema.parse(input.player);
   const scores = WorldRelationScoresSchema.parse(input.scores);
@@ -473,6 +526,9 @@ export async function upsertNpcPlayerRelationCas(
     throw new Error('Relation evidence must contain 1-16 references');
   }
   if (input.expectedRevision === 0) {
+    if (input.revision !== 1) {
+      throw new Error('A new relation must be written at revision 1');
+    }
     const [inserted] = await tx
       .insert(worldSimulationNpcPlayerRelations)
       .values({
@@ -483,7 +539,7 @@ export async function upsertNpcPlayerRelationCas(
         trust: scores.trust,
         debt: scores.debt,
         fear: scores.fear,
-        revision: 1n,
+        revision: worldRevisionToDb(input.revision),
         evidenceRefs,
       })
       .onConflictDoNothing({
@@ -495,6 +551,14 @@ export async function upsertNpcPlayerRelationCas(
       })
       .returning();
     if (inserted) return toNpcPlayerRelation(inserted);
+    throw new WorldSimulationConflictError(
+      'npc player relation',
+      `${input.worldId}/${npcActorKey}/${playerRef.id}`,
+      'a relation already exists at the expected creation revision',
+    );
+  }
+  if (input.revision !== input.expectedRevision + 1) {
+    throw new Error('Relation delta must advance the revision exactly once');
   }
   const [row] = await tx
     .update(worldSimulationNpcPlayerRelations)
@@ -504,7 +568,7 @@ export async function upsertNpcPlayerRelationCas(
       debt: scores.debt,
       fear: scores.fear,
       evidenceRefs,
-      revision: sql`${worldSimulationNpcPlayerRelations.revision} + 1`,
+      revision: worldRevisionToDb(input.revision),
       updatedAt: new Date(),
     })
     .where(
@@ -519,7 +583,14 @@ export async function upsertNpcPlayerRelationCas(
       ),
     )
     .returning();
-  return row ? toNpcPlayerRelation(row) : null;
+  if (!row) {
+    throw new WorldSimulationConflictError(
+      'npc player relation',
+      `${input.worldId}/${npcActorKey}/${playerRef.id}`,
+      'expected revision no longer matches the stored relation',
+    );
+  }
+  return toNpcPlayerRelation(row);
 }
 
 /** Doctrine revisions are immutable audit records; duplicates must be identical. */
@@ -576,4 +647,121 @@ export async function insertDoctrineRevisionIfAbsent(
     );
   }
   return { created: false, revision: existing };
+}
+
+function orderDoctrineChain(
+  npcActorKey: string,
+  doctrineRef: string,
+  revisions: WorldDoctrineRevisionV1[],
+): WorldDoctrineRevisionV1[] {
+  const chainKey = `${npcActorKey}/${doctrineRef}`;
+  const byRevisionId = new Map<string, WorldDoctrineRevisionV1>();
+  for (const revision of revisions) {
+    if (byRevisionId.has(revision.revisionId)) {
+      throw new WorldSimulationIntegrityError(
+        'doctrine chain',
+        chainKey,
+        `duplicate revision id ${revision.revisionId}`,
+      );
+    }
+    byRevisionId.set(revision.revisionId, revision);
+  }
+
+  const children = new Map<string, WorldDoctrineRevisionV1[]>();
+  const roots: WorldDoctrineRevisionV1[] = [];
+  for (const revision of revisions) {
+    if (!revision.basedOnRevisionId) {
+      roots.push(revision);
+      continue;
+    }
+    const base = byRevisionId.get(revision.basedOnRevisionId);
+    if (!base) {
+      throw new WorldSimulationIntegrityError(
+        'doctrine chain',
+        chainKey,
+        `revision ${revision.revisionId} names an unknown basis ${revision.basedOnRevisionId}`,
+      );
+    }
+    const siblings = children.get(revision.basedOnRevisionId) ?? [];
+    siblings.push(revision);
+    children.set(revision.basedOnRevisionId, siblings);
+  }
+
+  if (roots.length === 0) {
+    throw new WorldSimulationIntegrityError(
+      'doctrine chain',
+      chainKey,
+      'no root revision exists (cycle)',
+    );
+  }
+  if (roots.length > 1) {
+    throw new WorldSimulationIntegrityError(
+      'doctrine chain',
+      chainKey,
+      'multiple root revisions make the head ambiguous',
+    );
+  }
+
+  const ordered: WorldDoctrineRevisionV1[] = [];
+  let current: WorldDoctrineRevisionV1 | undefined = roots[0];
+  while (current) {
+    ordered.push(current);
+    const next: WorldDoctrineRevisionV1[] =
+      children.get(current.revisionId) ?? [];
+    if (next.length > 1) {
+      throw new WorldSimulationIntegrityError(
+        'doctrine chain',
+        chainKey,
+        `revision ${current.revisionId} branches into multiple successors`,
+      );
+    }
+    current = next[0];
+  }
+  if (ordered.length !== revisions.length) {
+    throw new WorldSimulationIntegrityError(
+      'doctrine chain',
+      chainKey,
+      'revisions are not connected to the single chain root',
+    );
+  }
+  return ordered;
+}
+
+/**
+ * Returns every NPC doctrine revision in chain order. Each npc/doctrineRef
+ * chain must be linear so the last revision is unambiguously the head.
+ */
+export async function listDoctrineRevisions(
+  executor: DbExecutor,
+  worldId: string,
+): Promise<WorldDoctrineRevisionV1[]> {
+  const rows = await executor
+    .select()
+    .from(worldSimulationDoctrineRevisions)
+    .where(eq(worldSimulationDoctrineRevisions.worldId, worldId))
+    .orderBy(
+      asc(worldSimulationDoctrineRevisions.npcActorKey),
+      asc(worldSimulationDoctrineRevisions.doctrineRef),
+      asc(worldSimulationDoctrineRevisions.worldRevision),
+      asc(worldSimulationDoctrineRevisions.createdAt),
+      asc(worldSimulationDoctrineRevisions.revisionId),
+    );
+  const groups = new Map<string, WorldDoctrineRevisionV1[]>();
+  for (const row of rows) {
+    const revision = toDoctrineRevision(row);
+    const groupKey = `${worldActorKeyOf(revision.npc)}\u0000${revision.doctrineRef}`;
+    const group = groups.get(groupKey) ?? [];
+    group.push(revision);
+    groups.set(groupKey, group);
+  }
+  const ordered: WorldDoctrineRevisionV1[] = [];
+  for (const groupKey of [...groups.keys()].sort(compareWorldSimulationKeys)) {
+    const group = groups.get(groupKey);
+    if (!group) continue;
+    const [npcActorKey, doctrineRef] = groupKey.split('\u0000');
+    ordered.push(
+      ...orderDoctrineChain(npcActorKey ?? '', doctrineRef ?? '', group),
+    );
+  }
+  return ordered;
 }

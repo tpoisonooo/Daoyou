@@ -10,7 +10,7 @@ import type {
   DbTransaction,
 } from '@server/lib/drizzle/db.js';
 import { worldSimulationLocationStocks } from '@server/lib/drizzle/schema.js';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   worldAmountFromDb,
   worldAmountToDb,
@@ -20,7 +20,10 @@ import {
   worldTickFromDb,
   worldTickToDb,
 } from './codec.js';
-import { WorldSimulationNotFoundError } from './errors.js';
+import {
+  WorldSimulationConflictError,
+  WorldSimulationNotFoundError,
+} from './errors.js';
 
 type StockRow = typeof worldSimulationLocationStocks.$inferSelect;
 
@@ -151,25 +154,32 @@ export async function lockLocationStock(
   return toLocationStock(row);
 }
 
-/** CAS update; null means the stock revision changed or the row is missing. */
+/**
+ * Exact-target CAS update. The caller writes the reducer's final revision once
+ * per entity and application; a missing row or stale revision rolls back.
+ */
 export async function updateLocationStockCas(
   tx: DbTransaction,
   input: {
     worldId: string;
     stock: WorldStockRef;
     expectedRevision: number;
+    revision: number;
     amount: string;
     capacity: string;
     lastSettledTick: number;
   },
-): Promise<WorldLocationStockV1 | null> {
+): Promise<WorldLocationStockV1> {
+  if (input.revision !== input.expectedRevision + 1) {
+    throw new Error('Stock delta must advance the revision exactly once');
+  }
   const parsed = WorldStockRefSchema.parse(input.stock);
   const [row] = await tx
     .update(worldSimulationLocationStocks)
     .set({
       amount: worldAmountToDb(input.amount),
       capacity: worldAmountToDb(input.capacity),
-      revision: sql`${worldSimulationLocationStocks.revision} + 1`,
+      revision: worldRevisionToDb(input.revision),
       lastSettledTick: worldTickToDb(input.lastSettledTick),
       updatedAt: new Date(),
     })
@@ -183,5 +193,12 @@ export async function updateLocationStockCas(
       ),
     )
     .returning();
-  return row ? toLocationStock(row) : null;
+  if (!row) {
+    throw new WorldSimulationConflictError(
+      'location stock',
+      `${input.worldId}/${worldLocationKeyOf(parsed.location)}/${parsed.resourceId}`,
+      'expected revision no longer matches the stored stock',
+    );
+  }
+  return toLocationStock(row);
 }

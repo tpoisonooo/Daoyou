@@ -9,7 +9,7 @@ import type {
   DbTransaction,
 } from '@server/lib/drizzle/db.js';
 import { worldSimulationPopulationCohorts } from '@server/lib/drizzle/schema.js';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import {
   worldActorKeyOf,
   worldAmountFromDb,
@@ -68,6 +68,18 @@ export async function getPopulationCohort(
     .where(cohortPredicate(worldId, parsed))
     .limit(1);
   return row ? toPopulationCohort(row) : null;
+}
+
+export async function listPopulationCohorts(
+  executor: DbExecutor,
+  worldId: string,
+): Promise<WorldPopulationCohortV1[]> {
+  const rows = await executor
+    .select()
+    .from(worldSimulationPopulationCohorts)
+    .where(eq(worldSimulationPopulationCohorts.worldId, worldId))
+    .orderBy(asc(worldSimulationPopulationCohorts.cohortId));
+  return rows.map(toPopulationCohort);
 }
 
 export async function insertPopulationCohortIfAbsent(
@@ -143,24 +155,31 @@ export async function lockPopulationCohort(
   return toPopulationCohort(row);
 }
 
-/** CAS update; null means the cohort revision changed or the row is missing. */
+/**
+ * Exact-target CAS update. The caller writes the reducer's final revision once
+ * per entity and application; a missing row or stale revision rolls back.
+ */
 export async function updatePopulationCohortCas(
   tx: DbTransaction,
   input: {
     worldId: string;
     cohort: WorldPopulationCohortRef;
     expectedRevision: number;
+    revision: number;
     size: string;
     capacity: string;
   },
-): Promise<WorldPopulationCohortV1 | null> {
+): Promise<WorldPopulationCohortV1> {
+  if (input.revision !== input.expectedRevision + 1) {
+    throw new Error('Population delta must advance the revision exactly once');
+  }
   const parsed = WorldPopulationCohortRefSchema.parse(input.cohort);
   const [row] = await tx
     .update(worldSimulationPopulationCohorts)
     .set({
       size: worldAmountToDb(input.size),
       capacity: worldAmountToDb(input.capacity),
-      revision: sql`${worldSimulationPopulationCohorts.revision} + 1`,
+      revision: worldRevisionToDb(input.revision),
       updatedAt: new Date(),
     })
     .where(
@@ -173,5 +192,12 @@ export async function updatePopulationCohortCas(
       ),
     )
     .returning();
-  return row ? toPopulationCohort(row) : null;
+  if (!row) {
+    throw new WorldSimulationConflictError(
+      'population cohort',
+      `${input.worldId}/${parsed.cohortId}`,
+      'expected revision no longer matches the stored cohort',
+    );
+  }
+  return toPopulationCohort(row);
 }

@@ -7,11 +7,16 @@ import {
   type WorldLedgerAccountRef,
   type WorldResourceLedgerAccountRef,
 } from '@daoyou/game-domain/world-simulation';
+import {
+  WorldSimulationLedgerBalanceV1Schema,
+  type WorldSimulationLedgerBalanceV1,
+} from '@daoyou/game-rules/world-simulation';
 import type { DbExecutor, DbTransaction } from '@server/lib/drizzle/db.js';
 import { worldSimulationLedgerEntries } from '@server/lib/drizzle/schema.js';
 import { randomUUID } from 'crypto';
 import { and, asc, eq, or, sql } from 'drizzle-orm';
 import {
+  compareWorldSimulationKeys,
   worldAmountFromDb,
   worldAmountToDb,
   worldLedgerAccountKeyOf,
@@ -20,11 +25,13 @@ import {
 } from './codec.js';
 import {
   WorldSimulationConflictError,
+  WorldSimulationIntegrityError,
   WorldSimulationNotFoundError,
 } from './errors.js';
 
 export type WorldStockTransferReason =
   (typeof WORLD_STOCK_TRANSFER_REASONS)[number];
+export type WorldLedgerReason = WorldStockTransferReason | 'growth';
 
 export interface WorldLedgerMovement {
   entryId?: string;
@@ -36,7 +43,7 @@ export interface WorldLedgerMovement {
   from: WorldResourceLedgerAccountRef;
   to: WorldResourceLedgerAccountRef;
   amount: string;
-  reason: WorldStockTransferReason;
+  reason: WorldLedgerReason;
 }
 
 export interface WorldLedgerEntryRow {
@@ -53,7 +60,7 @@ export interface WorldLedgerEntryRow {
   toAccountKey: string;
   toAccount: WorldLedgerAccountRef;
   amount: string;
-  reason: WorldStockTransferReason;
+  reason: WorldLedgerReason;
 }
 
 type LedgerRow = typeof worldSimulationLedgerEntries.$inferSelect;
@@ -81,6 +88,13 @@ function validateMovement(movement: WorldLedgerMovement) {
   if (from.account.kind === 'mint' && to.account.kind === 'burn') {
     throw new Error('A ledger entry cannot mint directly into burn');
   }
+  if (movement.reason === 'growth') {
+    if (from.account.kind !== 'mint' || to.account.kind !== 'location') {
+      throw new Error('A growth ledger entry must mint into a location stock');
+    }
+  } else if (!WORLD_STOCK_TRANSFER_REASONS.includes(movement.reason)) {
+    throw new Error('Unsupported ledger transfer reason');
+  }
   if (movement.applicationId === null) {
     if (movement.factIndex !== null) {
       throw new Error('A ledger entry without an application cannot hold a fact index');
@@ -92,9 +106,6 @@ function validateMovement(movement: WorldLedgerMovement) {
     movement.factIndex > 255
   ) {
     throw new Error('Ledger factIndex must be between 0 and 255');
-  }
-  if (!WORLD_STOCK_TRANSFER_REASONS.includes(movement.reason)) {
-    throw new Error('Unsupported ledger transfer reason');
   }
   return { from, to, amount: worldAmountToDb(movement.amount) };
 }
@@ -114,7 +125,7 @@ function toLedgerEntry(row: LedgerRow): WorldLedgerEntryRow {
     toAccountKey: row.toAccountKey,
     toAccount: WorldLedgerAccountRefSchema.parse(row.toAccountRef),
     amount: worldAmountFromDb(row.amount),
-    reason: row.reason as WorldStockTransferReason,
+    reason: row.reason as WorldLedgerReason,
   };
 }
 
@@ -303,4 +314,82 @@ export async function readLedgerEntryOrThrow(
     throw new WorldSimulationNotFoundError('ledger entry', entryId);
   }
   return toLedgerEntry(row);
+}
+
+function accountHoldsBalance(account: WorldLedgerAccountRef): boolean {
+  return (
+    account.kind === 'actor' ||
+    account.kind === 'escrow' ||
+    account.kind === 'external'
+  );
+}
+
+/**
+ * Reconstructs every resource account balance from permanent ledger entries.
+ * Location stocks are read from their stock rows; mint and burn are not
+ * balances. Accounts with a zero net balance still appear when they have
+ * history, so the result is stable across replays.
+ */
+export async function listLedgerBalances(
+  executor: DbExecutor,
+  worldId: string,
+): Promise<WorldSimulationLedgerBalanceV1[]> {
+  const rows = await executor
+    .select()
+    .from(worldSimulationLedgerEntries)
+    .where(eq(worldSimulationLedgerEntries.worldId, worldId))
+    .orderBy(
+      asc(worldSimulationLedgerEntries.resourceId),
+      asc(worldSimulationLedgerEntries.worldRevision),
+      asc(worldSimulationLedgerEntries.factIndex),
+      asc(worldSimulationLedgerEntries.entryId),
+    );
+
+  const balances = new Map<
+    string,
+    { endpoint: WorldResourceLedgerAccountRef; amount: bigint }
+  >();
+  const apply = (
+    endpoint: WorldResourceLedgerAccountRef,
+    delta: bigint,
+  ): void => {
+    if (!accountHoldsBalance(endpoint.account)) return;
+    const key = worldResourceLedgerAccountKey(endpoint);
+    const current = balances.get(key);
+    balances.set(key, {
+      endpoint,
+      amount: (current?.amount ?? 0n) + delta,
+    });
+  };
+
+  for (const row of rows) {
+    const from = WorldResourceLedgerAccountRefSchema.parse({
+      resourceId: row.resourceId,
+      account: WorldLedgerAccountRefSchema.parse(row.fromAccountRef),
+    });
+    const to = WorldResourceLedgerAccountRefSchema.parse({
+      resourceId: row.resourceId,
+      account: WorldLedgerAccountRefSchema.parse(row.toAccountRef),
+    });
+    const amount = row.amount;
+    apply(from, -amount);
+    apply(to, amount);
+  }
+
+  return [...balances.entries()]
+    .sort(([left], [right]) => compareWorldSimulationKeys(left, right))
+    .map(([key, balance]) => {
+      if (balance.amount < 0n) {
+        throw new WorldSimulationIntegrityError(
+          'ledger balance',
+          key,
+          'permanent entries fold to a negative balance',
+        );
+      }
+      return WorldSimulationLedgerBalanceV1Schema.parse({
+        version: 1,
+        endpoint: balance.endpoint,
+        amount: worldAmountFromDb(balance.amount),
+      });
+    });
 }
