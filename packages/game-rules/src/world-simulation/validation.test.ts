@@ -463,18 +463,6 @@ describe('static world mutation validation', () => {
           ]),
           'unknown_item',
         ],
-        [
-          actors.ahe,
-          makeProgram([
-            relationUpsert({
-              player: {
-                kind: 'player',
-                id: '99999999-9999-4999-8999-999999999999',
-              },
-            }),
-          ]),
-          'unknown_actor',
-        ],
       ];
     for (const [actor, program, code] of cases) {
       expectRejection(validate({ actor, program }), code);

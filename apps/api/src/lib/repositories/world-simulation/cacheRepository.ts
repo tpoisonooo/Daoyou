@@ -24,7 +24,7 @@ import {
 
 type CacheRow = typeof worldSimulationCaches.$inferSelect;
 
-function toCache(row: CacheRow): WorldCacheV1 {
+export function toWorldCache(row: CacheRow): WorldCacheV1 {
   return WorldCacheV1Schema.parse({
     version: 1,
     worldId: row.worldId,
@@ -55,7 +55,7 @@ export async function getCache(
     .from(worldSimulationCaches)
     .where(cachePredicate(worldId, cacheId))
     .limit(1);
-  return row ? toCache(row) : null;
+  return row ? toWorldCache(row) : null;
 }
 
 export async function listCaches(
@@ -67,7 +67,7 @@ export async function listCaches(
     .from(worldSimulationCaches)
     .where(eq(worldSimulationCaches.worldId, worldId))
     .orderBy(asc(worldSimulationCaches.cacheId));
-  return rows.map(toCache);
+  return rows.map(toWorldCache);
 }
 
 export async function lockCache(
@@ -87,7 +87,7 @@ export async function lockCache(
       `${worldId}/${cacheId}`,
     );
   }
-  return toCache(row);
+  return toWorldCache(row);
 }
 
 /**
@@ -129,7 +129,7 @@ export async function insertCacheIfAbsent(
       target: [worldSimulationCaches.worldId, worldSimulationCaches.cacheId],
     })
     .returning();
-  if (inserted) return { created: true, cache: toCache(inserted) };
+  if (inserted) return { created: true, cache: toWorldCache(inserted) };
 
   const existing = await getCache(executor, parsed.worldId, parsed.cacheId);
   if (!existing) {
@@ -198,7 +198,7 @@ export async function claimCacheCas(
       'expected revision or availability no longer matches the stored cache',
     );
   }
-  return toCache(row);
+  return toWorldCache(row);
 }
 
 /** CAS decay; claimed caches keep their claim and cannot decay. */
@@ -244,7 +244,7 @@ export async function decayCacheCas(
       'expected revision or availability no longer matches the stored cache',
     );
   }
-  return toCache(row);
+  return toWorldCache(row);
 }
 
 /**
@@ -318,7 +318,7 @@ export async function applyCacheDelta(
         'a cache already exists at the expected creation revision',
       );
     }
-    return toCache(inserted);
+    return toWorldCache(inserted);
   }
 
   if (parsed.revision !== input.expectedRevision + 1) {
@@ -354,5 +354,5 @@ export async function applyCacheDelta(
       'expected revision no longer matches the stored cache',
     );
   }
-  return toCache(row);
+  return toWorldCache(row);
 }

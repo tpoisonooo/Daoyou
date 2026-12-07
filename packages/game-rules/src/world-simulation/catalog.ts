@@ -3,11 +3,13 @@ import { z } from 'zod';
 import {
   compareWorldAmounts,
   worldActorKey,
-  WorldActorRefSchema,
+  WorldAggregateActorRefSchema,
   WorldAmountSchema,
+  WorldFactionActorRefSchema,
   WorldKnowledgeRefSchema,
   worldLocationKey,
   WorldLocationRefSchema,
+  WorldNpcActorRefSchema,
   WorldPositiveAmountSchema,
   WorldResourceIdSchema,
   WorldResourceKindV1Schema,
@@ -19,6 +21,17 @@ import {
 } from '@daoyou/game-domain/world-simulation';
 
 import { worldEvidenceRefKey, worldGrowthRuleLookupKey } from './keys.js';
+
+/**
+ * Content catalogs register concrete faction, NPC and aggregate actors only.
+ * Player identities are strict protocol actors minted by the server session and
+ * must never become content registration rows.
+ */
+export const WorldCatalogActorRefSchema = z.discriminatedUnion('kind', [
+  WorldFactionActorRefSchema,
+  WorldNpcActorRefSchema,
+  WorldAggregateActorRefSchema,
+]);
 
 /**
  * A host-supplied growth rule. Content owns seasons and habitats; this package
@@ -35,8 +48,8 @@ export const WorldGrowthRuleV1Schema = z.strictObject({
 
 export const WorldStoryProtectionV1Schema = z.strictObject({
   version: z.literal(1),
-  protectedActors: z.array(WorldActorRefSchema).max(64),
-  nonClaimantActors: z.array(WorldActorRefSchema).max(64),
+  protectedActors: z.array(WorldCatalogActorRefSchema).max(64),
+  nonClaimantActors: z.array(WorldCatalogActorRefSchema).max(64),
   silentLocations: z.array(WorldLocationRefSchema).max(64),
 });
 
@@ -55,7 +68,7 @@ export const WorldSimulationCatalogV1Schema = z
     resources: z.array(WorldResourceKindV1Schema).min(1).max(64),
     growthRules: z.array(WorldGrowthRuleV1Schema).max(128),
     locations: z.array(WorldLocationRefSchema).min(1).max(256),
-    actors: z.array(WorldActorRefSchema).max(256),
+    actors: z.array(WorldCatalogActorRefSchema).max(256),
     escrows: z.array(WorldStableIdSchema).max(64),
     externals: z.array(WorldStableIdSchema).max(64),
     items: z.array(WorldStableIdSchema).max(512),

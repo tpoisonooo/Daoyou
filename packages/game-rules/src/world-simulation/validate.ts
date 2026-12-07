@@ -1,5 +1,6 @@
 import {
   WORLD_STOCK_TRANSFER_REASONS,
+  WorldPlayerActorRefSchema,
   worldActorKey,
   worldLocationKey,
   type WorldActorRef,
@@ -8,6 +9,7 @@ import {
   type WorldMutationOpKind,
   type WorldMutationOperation,
   type WorldMutationProgramV1,
+  type WorldPlayerActorRef,
   type WorldProgramHash,
   type WorldResourceKindV1,
   type WorldResourceLedgerAccountRef,
@@ -143,6 +145,21 @@ function isWorldActor(actor: WorldActorRef, worldId: WorldWorldId): boolean {
   return actor.kind === 'world' && actor.id === worldId;
 }
 
+function checkPlayerActorPresent(
+  actor: WorldPlayerActorRef,
+  context?: WorldSimulationOpContext,
+): WorldSimulationRejection | null {
+  const parsed = WorldPlayerActorRefSchema.safeParse(actor);
+  return parsed.success
+    ? null
+    : createWorldSimulationRejection(
+        'validation',
+        'unknown_actor',
+        'A player actor requires a UUID cultivator identity',
+        context,
+      );
+}
+
 function checkActorPresent(
   actor: WorldActorRef,
   catalogIndex: WorldSimulationCatalogIndex,
@@ -158,6 +175,9 @@ function checkActorPresent(
       );
     }
     return null;
+  }
+  if (actor.kind === 'player') {
+    return checkPlayerActorPresent(actor, context);
   }
   if (!catalogIndex.actorKeys.has(worldActorKey(actor))) {
     return createWorldSimulationRejection(
@@ -602,6 +622,12 @@ function checkCacheClaim(
   opIndex: number,
   catalogIndex: WorldSimulationCatalogIndex,
 ): WorldSimulationRejection | null {
+  if (op.claimant.kind === 'player') {
+    return checkPlayerActorPresent(op.claimant, {
+      opIndex,
+      op: op.op,
+    });
+  }
   if (!catalogIndex.actorKeys.has(worldActorKey(op.claimant))) {
     return reject(
       'unknown_actor',
@@ -644,9 +670,11 @@ function checkRelation(
   if (!catalogIndex.actorKeys.has(worldActorKey(op.npc))) {
     return reject('unknown_actor', 'Unknown relation NPC', op, opIndex);
   }
-  if (!catalogIndex.actorKeys.has(worldActorKey(op.player))) {
-    return reject('unknown_actor', 'Unknown relation player', op, opIndex);
-  }
+  const playerCheck = checkPlayerActorPresent(op.player, {
+    opIndex,
+    op: op.op,
+  });
+  if (playerCheck) return playerCheck;
   return checkWorldEvidenceRefs(op.npc, op.evidenceRefs, catalogIndex, {
     opIndex,
     op: op.op,
@@ -679,6 +707,14 @@ function checkSchedule(
     op: op.op,
   });
   if (actorCheck) return actorCheck;
+  if (op.actor.kind === 'player') {
+    return reject(
+      'unauthorized_actor',
+      'A player actor cannot own a world schedule',
+      op,
+      opIndex,
+    );
+  }
   return checkWorldEvidenceRefs(
     op.actor,
     op.intent.knowledgeRefs,

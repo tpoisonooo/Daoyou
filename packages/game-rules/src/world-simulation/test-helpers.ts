@@ -185,7 +185,6 @@ export function makeCatalog(
       actors.ahe,
       actors.changqi,
       actors.populace,
-      actors.player,
     ],
     escrows: ['escrow.baishui-ferry'],
     externals: [
@@ -207,7 +206,6 @@ export function makeCatalog(
       'faction:wanqiao': [evidence.wanqiaoPatrol],
       'faction:huangfeng': [evidence.huangfengRoundup],
       'aggregate:baishui-town-populace': [evidence.populaceDeath],
-      [`player:${TEST_PLAYER_ID}`]: [evidence.playerSearch],
       [`world:${TEST_WORLD_ID}`]: [],
     },
     stewardedLocationsByActor: {

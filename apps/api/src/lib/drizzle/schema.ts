@@ -4083,3 +4083,133 @@ export const worldSimulationSchedules = pgTable(
     ),
   ],
 );
+
+// 玩家世界状态（M17）：玩家身份为 cultivatorId，仅作为协议 actor，不写入内容 actor 表。
+// 这两张表是永久审计记录：不绑定 cultivators 外键，角色删除不会级联删除玩家发现或动作回执；
+// 世界删除同样被 restrict 阻止。玩家背包与资源事件不在这里落库，动作结果只保存物品标识与十进制数量字符串。
+
+export const worldSimulationPlayerDiscoveries = pgTable(
+  'wanjiedaoyou_world_simulation_player_discoveries',
+  {
+    discoveryId: uuid('discovery_id').primaryKey().defaultRandom(),
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    playerId: uuid('player_id').notNull(),
+    subjectKind: text('subject_kind').$type<'cache' | 'npc'>().notNull(),
+    subjectId: text('subject_id').notNull(),
+    worldRevision: bigint('world_revision', { mode: 'bigint' }).notNull(),
+    evidenceRefs: jsonb('evidence_refs').$type<WorldKnowledgeRef[]>().notNull(),
+    modelVersion: integer('model_version').notNull().default(1),
+    discoveredAt: timestamp('discovered_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('world_simulation_player_discovery_subject_uidx').on(
+      table.worldId,
+      table.playerId,
+      table.subjectKind,
+      table.subjectId,
+    ),
+    index('world_simulation_player_discovery_player_idx').on(
+      table.worldId,
+      table.playerId,
+      table.discoveredAt,
+      table.discoveryId,
+    ),
+    check(
+      'world_simulation_player_discovery_subject_kind_valid',
+      sql`${table.subjectKind} IN ('cache', 'npc')`,
+    ),
+    check(
+      'world_simulation_player_discovery_subject_id_valid',
+      sql`${table.subjectId} ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$'`,
+    ),
+    check(
+      'world_simulation_player_discovery_world_revision_valid',
+      sql`${table.worldRevision} >= 0 AND ${table.worldRevision} <= 9007199254740991`,
+    ),
+    check(
+      'world_simulation_player_discovery_evidence_valid',
+      sql`CASE WHEN jsonb_typeof(${table.evidenceRefs}) = 'array' THEN jsonb_array_length(${table.evidenceRefs}) BETWEEN 1 AND 16 AND NOT jsonb_path_exists(${table.evidenceRefs}, '$[*] ? (@.type() != "object" || !exists(@.source) || !exists(@.refId))') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_player_discovery_model_version_valid',
+      sql`${table.modelVersion} = 1`,
+    ),
+  ],
+);
+
+export const worldSimulationPlayerActions = pgTable(
+  'wanjiedaoyou_world_simulation_player_actions',
+  {
+    actionId: uuid('action_id').primaryKey().defaultRandom(),
+    worldId: text('world_id')
+      .notNull()
+      .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
+    playerId: uuid('player_id').notNull(),
+    actionKind: text('action_kind').$type<'harvest' | 'cache.claim'>().notNull(),
+    requestId: uuid('request_id').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    worldRevisionBefore: bigint('world_revision_before', { mode: 'bigint' }).notNull(),
+    worldRevisionAfter: bigint('world_revision_after', { mode: 'bigint' }).notNull(),
+    entityKind: text('entity_kind').$type<'stock' | 'cache'>().notNull(),
+    entityRef: jsonb('entity_ref').$type<Record<string, unknown>>().notNull(),
+    entityRevisionBefore: bigint('entity_revision_before', { mode: 'bigint' }).notNull(),
+    entityRevisionAfter: bigint('entity_revision_after', { mode: 'bigint' }).notNull(),
+    result: jsonb('result').$type<Record<string, unknown>>().notNull(),
+    evidenceRefs: jsonb('evidence_refs').$type<WorldKnowledgeRef[]>().notNull(),
+    modelVersion: integer('model_version').notNull().default(1),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('world_simulation_player_action_request_uidx').on(
+      table.worldId,
+      table.playerId,
+      table.actionKind,
+      table.requestId,
+    ),
+    index('world_simulation_player_action_player_idx').on(
+      table.worldId,
+      table.playerId,
+      table.actionKind,
+      table.createdAt,
+      table.actionId,
+    ),
+    check(
+      'world_simulation_player_action_kind_valid',
+      sql`${table.actionKind} IN ('harvest', 'cache.claim')`,
+    ),
+    check(
+      'world_simulation_player_action_entity_kind_valid',
+      sql`((${table.actionKind} = 'harvest' AND ${table.entityKind} = 'stock') OR (${table.actionKind} = 'cache.claim' AND ${table.entityKind} = 'cache')) IS TRUE`,
+    ),
+    check(
+      'world_simulation_player_action_fingerprint_valid',
+      sql`${table.fingerprint} ~ '^sha256:[0-9a-f]{64}$'`,
+    ),
+    check(
+      'world_simulation_player_action_world_revision_valid',
+      sql`${table.worldRevisionBefore} >= 0 AND ${table.worldRevisionAfter} = ${table.worldRevisionBefore} + 1 AND ${table.worldRevisionAfter} <= 9007199254740991`,
+    ),
+    check(
+      'world_simulation_player_action_entity_revision_valid',
+      sql`${table.entityRevisionBefore} >= 0 AND ${table.entityRevisionAfter} = ${table.entityRevisionBefore} + 1 AND ${table.entityRevisionAfter} <= 9007199254740991`,
+    ),
+    check(
+      'world_simulation_player_action_entity_ref_valid',
+      sql`CASE WHEN jsonb_typeof(${table.entityRef}) = 'object' AND (${table.entityRef}->>'version') = '1' AND (${table.entityRef}->>'worldId') = ${table.worldId} AND (${table.entityRef}->>'kind') = ${table.entityKind} THEN CASE WHEN ${table.entityKind} = 'stock' THEN (${table.entityRef}->>'resourceId') ~ '^[a-z][a-z0-9]*([._-][a-z0-9]+)*$' AND jsonb_typeof(${table.entityRef}->'location') = 'object' AND (${table.entityRef}->'location'->>'kind') IN ('area', 'node') WHEN ${table.entityKind} = 'cache' THEN (${table.entityRef}->>'cacheId') ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$' ELSE false END ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_player_action_result_valid',
+      sql`CASE WHEN jsonb_typeof(${table.result}) = 'object' AND (${table.result}->>'version') = '1' AND (${table.result}->>'kind') = ${table.actionKind} THEN CASE WHEN ${table.actionKind} = 'harvest' THEN jsonb_typeof(${table.result}->'granted') = 'array' AND jsonb_array_length(${table.result}->'granted') BETWEEN 1 AND 64 AND (${table.result}->>'stockAmountAfter') ~ '^(0|[1-9][0-9]{0,17})$' AND (${table.result}->>'stockCapacityAfter') ~ '^(0|[1-9][0-9]{0,17})$' WHEN ${table.actionKind} = 'cache.claim' THEN jsonb_typeof(${table.result}->'claimedItems') = 'array' AND jsonb_array_length(${table.result}->'claimedItems') BETWEEN 1 AND 64 ELSE false END ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_player_action_evidence_valid',
+      sql`CASE WHEN jsonb_typeof(${table.evidenceRefs}) = 'array' THEN jsonb_array_length(${table.evidenceRefs}) BETWEEN 1 AND 16 AND NOT jsonb_path_exists(${table.evidenceRefs}, '$[*] ? (@.type() != "object" || !exists(@.source) || !exists(@.refId))') ELSE false END IS TRUE`,
+    ),
+    check(
+      'world_simulation_player_action_model_version_valid',
+      sql`${table.modelVersion} = 1`,
+    ),
+  ],
+);
