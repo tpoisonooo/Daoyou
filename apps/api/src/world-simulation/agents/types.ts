@@ -279,7 +279,7 @@ export interface WorldHeavenViewV1 {
   items: string[];
   storyProtection: WorldStoryProtectionV1;
   stewardedLocationsByActor: Record<string, WorldLocationRef[]>;
-  knownEvidenceByActor: Record<string, WorldKnowledgeRef[]>;
+  actorEvidenceKeys: string[];
   state: {
     stocks: WorldLocationStockV1[];
     cohorts: WorldPopulationCohortV1[];
@@ -370,4 +370,3 @@ export interface WorldAgentPendingResult {
       }
   >;
 }
-

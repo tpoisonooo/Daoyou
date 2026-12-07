@@ -6,7 +6,6 @@ import {
   WorldProgramChangeSchema,
   WorldTransitionVerdictV1Schema,
   canonicalizeWorldSimulationJson,
-  worldActorKey,
   type WorldMutationProgramV1,
   type WorldProgramChange,
   type WorldTransitionProposalV1,
@@ -28,7 +27,6 @@ import { and, eq, ne } from 'drizzle-orm';
 import {
   assembleWorldSimulationState,
   withWorldSimulationStateSnapshot,
-  type WorldStateAssembly,
 } from '../application/catalogState.js';
 import {
   evaluateGrowthSettlement,
@@ -40,7 +38,12 @@ import {
   sameWorldMutationProgram,
   sha256ProgramHasher,
 } from '../application/programHash.js';
-import { buildHeavenView, worldEvidenceKey } from './actorView.js';
+import {
+  actorEvidenceAllowlist,
+  buildHeavenView,
+  checkIntentEvidenceAgainstAllowlist,
+  checkProgramEvidenceAgainstAllowlist,
+} from './actorView.js';
 import { WorldSimulationAgentOutputError } from './errors.js';
 import type {
   WorldAgentVerdictResult,
@@ -62,25 +65,12 @@ function truncateRationale(reason: string): string {
 
 function checkTopLevelIntentEvidence(
   proposal: WorldTransitionProposalV1,
-  assembly: WorldStateAssembly,
+  allowedKeys: ReadonlySet<string>,
 ): string | null {
-  const actorKey = worldActorKey(proposal.actor);
-  const known = assembly.index.knownEvidenceByActor.get(actorKey);
-  const seen = new Set<string>();
-  for (const ref of proposal.intent.knowledgeRefs) {
-    const key = worldEvidenceKey(ref);
-    if (seen.has(key)) {
-      return `Proposal intent repeats evidence reference ${key}`;
-    }
-    seen.add(key);
-    if (ref.source === 'proposal' || ref.source === 'verdict') {
-      return `Proposal intent cites a decision as evidence: ${key}`;
-    }
-    if (known && !known.has(key)) {
-      return `Proposal intent cites evidence outside the actor's knowledge: ${key}`;
-    }
-  }
-  return null;
+  return checkIntentEvidenceAgainstAllowlist(
+    proposal.intent.knowledgeRefs,
+    allowedKeys,
+  );
 }
 
 function programOpKey(op: WorldMutationProgramV1['ops'][number]): string {
@@ -407,7 +397,11 @@ export class WorldSimulationHeavenService {
           `Proposal tick ${proposal.tick} is ahead of world tick ${world.tick}.`,
         );
       }
-      const intentIssue = checkTopLevelIntentEvidence(proposal, assembly);
+      const allowlist = actorEvidenceAllowlist(assembly, proposal.actor);
+      const intentIssue = checkTopLevelIntentEvidence(
+        proposal,
+        allowlist.keys,
+      );
       if (intentIssue) return reject(intentIssue);
       const hashCheck = checkWorldMutationProgramHash({
         program: proposal.originalProgram,
@@ -429,6 +423,15 @@ export class WorldSimulationHeavenService {
       if (!validation.ok) {
         return reject(
           `Rules rejected ${validation.rejection.code}: ${validation.rejection.message}`,
+        );
+      }
+      const strictProgramIssue = checkProgramEvidenceAgainstAllowlist(
+        proposal.originalProgram,
+        allowlist.keys,
+      );
+      if (strictProgramIssue) {
+        return reject(
+          `The original program cites evidence outside the actor's clipped knowledge: ${strictProgramIssue}`,
         );
       }
       const settledGrowthTicksByStock = await loadGrowthSettlementTicks(tx, {
@@ -522,7 +525,14 @@ export class WorldSimulationHeavenService {
           `Proposal tick ${input.proposal.tick} is ahead of world tick ${world.tick}.`,
         );
       }
-      const intentIssue = checkTopLevelIntentEvidence(input.proposal, assembly);
+      const allowlist = actorEvidenceAllowlist(
+        assembly,
+        input.proposal.actor,
+      );
+      const intentIssue = checkTopLevelIntentEvidence(
+        input.proposal,
+        allowlist.keys,
+      );
       if (intentIssue) return reject(intentIssue);
       if (input.decision.decision === 'rejected') {
         return this.heavenRecord({
@@ -571,6 +581,15 @@ export class WorldSimulationHeavenService {
       if (!validation.ok) {
         return reject(
           `The adjudicated program failed rules validation: ${validation.rejection.code}: ${validation.rejection.message}`,
+        );
+      }
+      const strictProgramIssue = checkProgramEvidenceAgainstAllowlist(
+        program,
+        allowlist.keys,
+      );
+      if (strictProgramIssue) {
+        return reject(
+          `The adjudicated program cites evidence outside the actor's clipped knowledge: ${strictProgramIssue}`,
         );
       }
       const settledGrowthTicksByStock = await loadGrowthSettlementTicks(tx, {

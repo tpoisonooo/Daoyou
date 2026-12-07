@@ -15,6 +15,7 @@ import {
   type WorldActorRef,
   type WorldKnowledgeRef,
   type WorldLocationRef,
+  type WorldMutationProgramV1,
 } from '@daoyou/game-domain/world-simulation';
 import { Inject, Injectable } from '@nestjs/common';
 import { DRIZZLE_DATABASE } from '@server/database/database.service.js';
@@ -141,14 +142,44 @@ function textOf(statement: { text: string }): string {
   return statement.text;
 }
 
-function statementVisible(
-  statement: { sourceRefs: readonly WorldKnowledgeRef[] },
-  authorizedStoryKeys: ReadonlySet<string>,
+/**
+ * The one authoritative actor knowledge allowlist. Every source-bearing
+ * projection in an actor view is checked against these keys; text whose source
+ * refs are not all allowed is omitted instead of being softened.
+ */
+export interface WorldActorEvidenceAllowlist {
+  refs: WorldAgentEvidenceView[];
+  keys: ReadonlySet<string>;
+}
+
+const UNSAFE_ACTOR_TEXT_PATTERNS: readonly RegExp[] = [
+  /第[一二三四五六七八九十百零〇两\d]+章/u,
+  /剧情/u,
+  /静默区/u,
+  /假灯/u,
+  /阵旗/u,
+  /旧泊位/u,
+  /常青[^。；]*死/u,
+  /死[^。；]*常青/u,
+  /死因/u,
+];
+
+function actorTextAllowed(text: string): boolean {
+  return !UNSAFE_ACTOR_TEXT_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+function statementAllowed(
+  statement: {
+    text: string;
+    sourceRefs: readonly WorldKnowledgeRef[];
+  },
+  allowedKeys: ReadonlySet<string>,
 ): boolean {
-  return statement.sourceRefs.every(
-    (ref) =>
-      ref.source !== 'story-beat' ||
-      authorizedStoryKeys.has(worldEvidenceKey(ref)),
+  return (
+    actorTextAllowed(statement.text) &&
+    statement.sourceRefs.every((ref) =>
+      allowedKeys.has(worldEvidenceKey(ref)),
+    )
   );
 }
 
@@ -157,25 +188,21 @@ function visibleTexts(
     text: string;
     sourceRefs: readonly WorldKnowledgeRef[];
   }[],
-  authorizedStoryKeys: ReadonlySet<string>,
+  allowedKeys: ReadonlySet<string>,
 ): string[] {
   return statements
-    .filter((statement) => statementVisible(statement, authorizedStoryKeys))
+    .filter((statement) => statementAllowed(statement, allowedKeys))
     .map(textOf);
 }
 
 function visibleText(
   statement: { text: string; sourceRefs: readonly WorldKnowledgeRef[] },
-  authorizedStoryKeys: ReadonlySet<string>,
+  allowedKeys: ReadonlySet<string>,
 ): string {
-  return statementVisible(statement, authorizedStoryKeys)
-    ? statement.text
-    : '';
+  return statementAllowed(statement, allowedKeys) ? statement.text : '';
 }
 
-function authorizedStoryKeysFor(
-  seed: WorldDoctrineSeedV1,
-): Set<string> {
+function authorizedStoryKeysFor(seed: WorldDoctrineSeedV1): Set<string> {
   return new Set(
     seed.sourceRefs
       .filter((ref) => ref.source === 'story-beat')
@@ -185,102 +212,87 @@ function authorizedStoryKeysFor(
 
 function doctrineView(
   seed: WorldDoctrineSeedV1,
-  authorizedStoryKeys: ReadonlySet<string>,
+  allowedKeys: ReadonlySet<string>,
 ): WorldAgentDoctrineView {
   return {
     doctrineRef: seed.doctrineRef,
     displayName: seed.displayName,
-    stableCore: visibleTexts(seed.stableCore, authorizedStoryKeys),
-    publicClaim: visibleText(seed.publicClaim, authorizedStoryKeys),
-    actualStrategy: visibleTexts(seed.actualStrategy, authorizedStoryKeys),
-    privateDoubt: visibleText(seed.privateDoubt, authorizedStoryKeys),
+    stableCore: visibleTexts(seed.stableCore, allowedKeys),
+    publicClaim: visibleText(seed.publicClaim, allowedKeys),
+    actualStrategy: visibleTexts(seed.actualStrategy, allowedKeys),
+    privateDoubt: visibleText(seed.privateDoubt, allowedKeys),
     sevenSeeds: {
       irreplaceableAdvantage: visibleText(
         seed.sevenSeeds.irreplaceableAdvantage,
-        authorizedStoryKeys,
+        allowedKeys,
       ),
       externalDependency: visibleText(
         seed.sevenSeeds.externalDependency,
-        authorizedStoryKeys,
+        allowedKeys,
       ),
       ongoingUpkeep: visibleText(
         seed.sevenSeeds.ongoingUpkeep,
-        authorizedStoryKeys,
+        allowedKeys,
       ),
       bindingObligation: visibleText(
         seed.sevenSeeds.bindingObligation,
-        authorizedStoryKeys,
+        allowedKeys,
       ),
       approachingPressure: visibleText(
         seed.sevenSeeds.approachingPressure,
-        authorizedStoryKeys,
+        allowedKeys,
       ),
       relationToAnotherSubject: visibleText(
         seed.sevenSeeds.relationToAnotherSubject,
-        authorizedStoryKeys,
+        allowedKeys,
       ),
       unacknowledgedExit: visibleText(
         seed.sevenSeeds.unacknowledgedExit,
-        authorizedStoryKeys,
+        allowedKeys,
       ),
     },
     knowledgeBoundary: {
-      knows: visibleTexts(seed.knowledgeBoundary.knows, authorizedStoryKeys),
-      unknown: visibleTexts(
-        seed.knowledgeBoundary.unknown,
-        authorizedStoryKeys,
-      ),
+      knows: visibleTexts(seed.knowledgeBoundary.knows, allowedKeys),
+      unknown: visibleTexts(seed.knowledgeBoundary.unknown, allowedKeys),
       inferableButFallible: visibleTexts(
         seed.knowledgeBoundary.inferableButFallible,
-        authorizedStoryKeys,
+        allowedKeys,
       ),
     },
-    initialPressures: visibleTexts(
-      seed.initialPressures,
-      authorizedStoryKeys,
-    ),
-    failureModes: visibleTexts(seed.failureModes, authorizedStoryKeys),
-    allowedChanges: visibleTexts(seed.allowedChanges, authorizedStoryKeys),
-    forbiddenChanges: visibleTexts(
-      seed.forbiddenChanges,
-      authorizedStoryKeys,
-    ),
+    initialPressures: visibleTexts(seed.initialPressures, allowedKeys),
+    failureModes: visibleTexts(seed.failureModes, allowedKeys),
+    allowedChanges: visibleTexts(seed.allowedChanges, allowedKeys),
+    forbiddenChanges: visibleTexts(seed.forbiddenChanges, allowedKeys),
     storyProtectionConstraints: visibleTexts(
       seed.storyProtectionConstraints,
-      authorizedStoryKeys,
+      allowedKeys,
     ),
   };
 }
 
 export function publicDoctrineView(
   seed: WorldDoctrineSeedV1,
-  authorizedStoryKeys: ReadonlySet<string> = authorizedStoryKeysFor(seed),
+  allowedKeys: ReadonlySet<string>,
 ): WorldAgentDoctrinePublicView {
   return {
     doctrineRef: seed.doctrineRef,
     displayName: seed.displayName,
-    stableCore: visibleTexts(seed.stableCore, authorizedStoryKeys),
-    publicClaim: visibleText(seed.publicClaim, authorizedStoryKeys),
-    actualStrategy: visibleTexts(seed.actualStrategy, authorizedStoryKeys),
+    stableCore: visibleTexts(seed.stableCore, allowedKeys),
+    publicClaim: visibleText(seed.publicClaim, allowedKeys),
+    actualStrategy: visibleTexts(seed.actualStrategy, allowedKeys),
     knowledgeBoundary: {
-      knows: visibleTexts(seed.knowledgeBoundary.knows, authorizedStoryKeys),
-      unknown: visibleTexts(
-        seed.knowledgeBoundary.unknown,
-        authorizedStoryKeys,
-      ),
+      knows: visibleTexts(seed.knowledgeBoundary.knows, allowedKeys),
+      unknown: visibleTexts(seed.knowledgeBoundary.unknown, allowedKeys),
       inferableButFallible: visibleTexts(
         seed.knowledgeBoundary.inferableButFallible,
-        authorizedStoryKeys,
+        allowedKeys,
       ),
     },
-    allowedChanges: visibleTexts(seed.allowedChanges, authorizedStoryKeys),
-    forbiddenChanges: visibleTexts(
-      seed.forbiddenChanges,
-      authorizedStoryKeys,
-    ),
+    allowedChanges: visibleTexts(seed.allowedChanges, allowedKeys),
+    forbiddenChanges: visibleTexts(seed.forbiddenChanges, allowedKeys),
     storyProtectionConstraints: visibleTexts(
       seed.storyProtectionConstraints,
-      authorizedStoryKeys,
+      allowedKeys,
     ),
   };
 }
@@ -291,10 +303,10 @@ export function publicDoctrineView(
  * sources plus its own non-story schedule observations. Story refs require an
  * explicit top-level doctrine source so unrevealed plot facts cannot be used.
  */
-function knownEvidenceFor(
+export function actorEvidenceAllowlist(
   assembly: WorldStateAssembly,
   actor: WorldActorRef,
-): WorldAgentEvidenceView[] {
+): WorldActorEvidenceAllowlist {
   const doctrine = doctrineForActor(actor);
   const authorizedStoryKeys = doctrine
     ? authorizedStoryKeysFor(doctrine)
@@ -304,10 +316,7 @@ function knownEvidenceFor(
   const add = (ref: WorldKnowledgeRef) => {
     if (ref.source === 'proposal' || ref.source === 'verdict') return;
     const key = worldEvidenceKey(ref);
-    if (
-      ref.source === 'story-beat' &&
-      !authorizedStoryKeys.has(key)
-    ) {
+    if (ref.source === 'story-beat' && !authorizedStoryKeys.has(key)) {
       return;
     }
     evidence.set(key, { key, source: ref.source, refId: ref.refId });
@@ -317,9 +326,50 @@ function knownEvidenceFor(
     if (worldActorKey(schedule.actor) !== actorKey) continue;
     for (const ref of schedule.intent.knowledgeRefs) add(ref);
   }
-  return [...evidence.values()].sort((left, right) =>
+  const refs = [...evidence.values()].sort((left, right) =>
     left.key.localeCompare(right.key),
   );
+  return { refs, keys: new Set(refs.map((ref) => ref.key)) };
+}
+
+export function checkIntentEvidenceAgainstAllowlist(
+  refs: readonly WorldKnowledgeRef[],
+  allowedKeys: ReadonlySet<string>,
+): string | null {
+  const seen = new Set<string>();
+  for (const ref of refs) {
+    const key = worldEvidenceKey(ref);
+    if (seen.has(key)) {
+      return `Evidence ${key} is repeated`;
+    }
+    seen.add(key);
+    if (ref.source === 'proposal' || ref.source === 'verdict') {
+      return `Evidence ${key} is a decision, not an observation`;
+    }
+    if (!allowedKeys.has(key)) {
+      return `Evidence ${key} is outside the actor's clipped knowledge`;
+    }
+  }
+  return null;
+}
+
+export function checkProgramEvidenceAgainstAllowlist(
+  program: WorldMutationProgramV1,
+  allowedKeys: ReadonlySet<string>,
+): string | null {
+  for (const [index, op] of program.ops.entries()) {
+    const refs =
+      op.op === 'npc.terminal' || op.op === 'relation.upsert'
+        ? op.evidenceRefs
+        : op.op === 'doctrine.revise'
+          ? op.revision.evidenceRefs
+          : op.op === 'schedule.create'
+            ? op.intent.knowledgeRefs
+            : [];
+    const issue = checkIntentEvidenceAgainstAllowlist(refs, allowedKeys);
+    if (issue) return `Operation ${index} (${op.op}): ${issue}`;
+  }
+  return null;
 }
 
 function locationSeed(location: WorldLocationRef): WorldLocationSeedV1 | null {
@@ -328,7 +378,7 @@ function locationSeed(location: WorldLocationRef): WorldLocationSeedV1 | null {
 
 function visiblePressures(
   seed: WorldLocationSeedV1 | null,
-  authorizedStoryKeys: ReadonlySet<string>,
+  allowedKeys: ReadonlySet<string>,
 ): WorldAgentVisiblePressure[] {
   if (!seed) return [];
   return seed.pressures
@@ -338,8 +388,11 @@ function visiblePressures(
         pressure.inspectedData,
         pressure.changedBy,
       ];
-      return statements.every((statement) =>
-        statementVisible(statement, authorizedStoryKeys),
+      return (
+        actorTextAllowed(pressure.label) &&
+        statements.every((statement) =>
+          statementAllowed(statement, allowedKeys),
+        )
       );
     })
     .slice(0, 4)
@@ -353,14 +406,14 @@ function visiblePressures(
 function locationView(
   location: WorldLocationRef,
   seed: WorldLocationSeedV1 | null,
-  authorizedStoryKeys: ReadonlySet<string>,
+  allowedKeys: ReadonlySet<string>,
 ): WorldAgentVisibleLocation {
   return {
     key: worldLocationKey(location),
     location,
     displayName: seed?.displayName ?? worldLocationKey(location),
-    role: seed?.role.text ?? '',
-    observablePressures: visiblePressures(seed, authorizedStoryKeys),
+    role: seed ? visibleText(seed.role, allowedKeys) : '',
+    observablePressures: visiblePressures(seed, allowedKeys),
   };
 }
 
@@ -381,10 +434,9 @@ function buildPublicActors(
 function buildVisibleLocations(input: {
   assembly: WorldStateAssembly;
   actorKey: string;
-  knownEvidenceKeys: Set<string>;
-  authorizedStoryKeys: ReadonlySet<string>;
+  allowedKeys: ReadonlySet<string>;
 }): WorldAgentVisibleLocation[] {
-  const { assembly, actorKey, knownEvidenceKeys, authorizedStoryKeys } = input;
+  const { assembly, actorKey, allowedKeys } = input;
   const stewarded =
     assembly.index.stewardedLocationKeysByActor.get(actorKey) ?? new Set();
   const locations = new Map<string, WorldLocationRef>();
@@ -398,7 +450,7 @@ function buildVisibleLocations(input: {
     const seed = locationSeed(location);
     if (
       seed?.sourceRefs.some((ref) =>
-        knownEvidenceKeys.has(worldEvidenceKey(ref)),
+        allowedKeys.has(worldEvidenceKey(ref)),
       )
     ) {
       locations.set(key, location);
@@ -409,7 +461,7 @@ function buildVisibleLocations(input: {
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, location]) => {
       const seed = LOCATION_SEEDS.get(key) ?? null;
-      return locationView(location, seed, authorizedStoryKeys);
+      return locationView(location, seed, allowedKeys);
     });
 }
 
@@ -452,18 +504,29 @@ function buildVisibleStocks(input: {
 function buildOwnSchedules(
   assembly: WorldStateAssembly,
   actor: WorldActorRef,
+  allowedKeys: ReadonlySet<string>,
 ): WorldAgentScheduleView[] {
   const actorKey = worldActorKey(actor);
   return assembly.state.schedules
     .filter((schedule) => worldActorKey(schedule.actor) === actorKey)
-    .map((schedule) => ({
-      scheduleId: schedule.scheduleId,
-      dueTick: schedule.dueTick,
-      createdRevision: schedule.createdRevision,
-      summary: schedule.intent.summary,
-      rationale: schedule.intent.rationale,
-      evidenceRefKeys: schedule.intent.knowledgeRefs.map(worldEvidenceKey),
-    }))
+    .map((schedule) => {
+      const readable =
+        schedule.intent.knowledgeRefs.every((ref) =>
+          allowedKeys.has(worldEvidenceKey(ref)),
+        ) &&
+        actorTextAllowed(schedule.intent.summary) &&
+        actorTextAllowed(schedule.intent.rationale);
+      return {
+        scheduleId: schedule.scheduleId,
+        dueTick: schedule.dueTick,
+        createdRevision: schedule.createdRevision,
+        summary: readable ? schedule.intent.summary : '',
+        rationale: readable ? schedule.intent.rationale : '',
+        evidenceRefKeys: schedule.intent.knowledgeRefs
+          .filter((ref) => allowedKeys.has(worldEvidenceKey(ref)))
+          .map(worldEvidenceKey),
+      };
+    })
     .sort((left, right) => {
       const byTick = left.dueTick - right.dueTick;
       return byTick === 0
@@ -475,6 +538,7 @@ function buildOwnSchedules(
 function buildOwnDoctrineHead(
   assembly: WorldStateAssembly,
   actor: WorldActorRef,
+  allowedKeys: ReadonlySet<string>,
 ): WorldAgentViewV1['ownDoctrineHead'] {
   if (actor.kind !== 'npc') return null;
   const actorKey = worldActorKey(actor);
@@ -488,11 +552,17 @@ function buildOwnDoctrineHead(
     });
   const head = revisions.at(-1);
   if (!head) return null;
+  const readable =
+    head.evidenceRefs.every((ref) =>
+      allowedKeys.has(worldEvidenceKey(ref)),
+    ) && actorTextAllowed(head.summary);
   return {
     revisionId: head.revisionId,
     doctrineRef: head.doctrineRef,
-    summary: head.summary,
-    evidenceRefKeys: head.evidenceRefs.map(worldEvidenceKey),
+    summary: readable ? head.summary : '',
+    evidenceRefKeys: head.evidenceRefs
+      .filter((ref) => allowedKeys.has(worldEvidenceKey(ref)))
+      .map(worldEvidenceKey),
   };
 }
 
@@ -577,14 +647,11 @@ function buildActorView(input: {
   }
   const actorKey = worldActorKey(actor);
   const doctrine = SUBJECTS[subject].doctrine;
-  const authorizedStoryKeys = authorizedStoryKeysFor(doctrine);
-  const knownEvidence = knownEvidenceFor(assembly, actor);
-  const knownEvidenceKeys = new Set(knownEvidence.map((entry) => entry.key));
+  const allowlist = actorEvidenceAllowlist(assembly, actor);
   const visibleLocations = buildVisibleLocations({
     assembly,
     actorKey,
-    knownEvidenceKeys,
-    authorizedStoryKeys,
+    allowedKeys: allowlist.keys,
   });
   const visibleLocationKeys = new Set(
     visibleLocations.map((location) => location.key),
@@ -607,8 +674,8 @@ function buildActorView(input: {
       npcRole: actorRow.npcRole,
       homeLocation: actorRow.homeLocation,
     },
-    doctrine: doctrineView(doctrine, authorizedStoryKeys),
-    knownEvidence,
+    doctrine: doctrineView(doctrine, allowlist.keys),
+    knownEvidence: allowlist.refs,
     visibleLocations,
     visibleStocks: buildVisibleStocks({
       assembly,
@@ -618,8 +685,12 @@ function buildActorView(input: {
     }),
     ownNpcState: buildOwnNpcState(assembly, actor),
     ownPopulation: buildOwnPopulation(assembly, actor),
-    ownSchedules: buildOwnSchedules(assembly, actor),
-    ownDoctrineHead: buildOwnDoctrineHead(assembly, actor),
+    ownSchedules: buildOwnSchedules(assembly, actor, allowlist.keys),
+    ownDoctrineHead: buildOwnDoctrineHead(
+      assembly,
+      actor,
+      allowlist.keys,
+    ),
     ownLedger: buildOwnLedger(assembly, actor, doctrine),
     publicActors: buildPublicActors(assembly),
     resources: assembly.catalog.resources
@@ -642,6 +713,7 @@ export function buildHeavenView(
   proposal: WorldTransitionProposalV1,
 ): WorldHeavenViewV1 {
   const doctrine = doctrineForActor(proposal.actor);
+  const allowlist = actorEvidenceAllowlist(assembly, proposal.actor);
   return {
     version: 1,
     world: {
@@ -670,7 +742,7 @@ export function buildHeavenView(
     storyProtection: assembly.catalog.storyProtection,
     stewardedLocationsByActor:
       assembly.catalog.stewardedLocationsByActor,
-    knownEvidenceByActor: assembly.catalog.knownEvidenceByActor,
+    actorEvidenceKeys: allowlist.refs.map((ref) => ref.key),
     state: {
       stocks: assembly.state.stocks,
       cohorts: assembly.state.cohorts,
@@ -682,7 +754,7 @@ export function buildHeavenView(
       relationsExcluded: true,
     },
     actorDoctrine: doctrine
-      ? publicDoctrineView(doctrine, authorizedStoryKeysFor(doctrine))
+      ? publicDoctrineView(doctrine, allowlist.keys)
       : null,
   };
 }
