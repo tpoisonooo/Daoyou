@@ -8,11 +8,21 @@ import type { DbExecutor } from '@server/lib/drizzle/db.js';
 import { worldSimulationResourceKinds } from '@server/lib/drizzle/schema.js';
 import { and, asc, eq } from 'drizzle-orm';
 import { worldAmountFromDb, worldAmountToDb } from './codec.js';
-import { WorldSimulationConflictError } from './errors.js';
+import {
+  WorldSimulationConflictError,
+  WorldSimulationIntegrityError,
+} from './errors.js';
 
 type ResourceKindRow = typeof worldSimulationResourceKinds.$inferSelect;
 
-function toResourceKind(row: ResourceKindRow): WorldResourceKindV1 {
+function resourceKindFromColumns(row: ResourceKindRow): WorldResourceKindV1 {
+  if (row.modelVersion !== 1) {
+    throw new WorldSimulationIntegrityError(
+      'resource kind',
+      `${row.worldId}/${row.resourceId}`,
+      `unsupported stored model version ${row.modelVersion}`,
+    );
+  }
   return WorldResourceKindV1Schema.parse({
     version: row.modelVersion,
     resourceId: row.resourceId,
@@ -26,6 +36,31 @@ function toResourceKind(row: ResourceKindRow): WorldResourceKindV1 {
     destructible: row.destructible,
     maxAmount: worldAmountFromDb(row.maxAmount),
   });
+}
+
+function toResourceKind(row: ResourceKindRow): WorldResourceKindV1 {
+  const definition = WorldResourceKindV1Schema.safeParse(row.definition);
+  if (!definition.success) {
+    const issue = definition.error.issues[0];
+    const path = issue?.path.join('.') ?? '';
+    throw new WorldSimulationIntegrityError(
+      'resource kind',
+      `${row.worldId}/${row.resourceId}`,
+      `stored definition JSON is invalid${path ? ` at ${path}` : ''}: ${issue?.message ?? 'unknown issue'}`,
+    );
+  }
+  const fromColumns = resourceKindFromColumns(row);
+  if (
+    canonicalizeWorldSimulationJson(definition.data) !==
+    canonicalizeWorldSimulationJson(fromColumns)
+  ) {
+    throw new WorldSimulationIntegrityError(
+      'resource kind',
+      `${row.worldId}/${row.resourceId}`,
+      'stored definition JSON disagrees with the scalar resource columns',
+    );
+  }
+  return definition.data;
 }
 
 export async function getResourceKind(

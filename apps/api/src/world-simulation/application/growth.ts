@@ -5,10 +5,12 @@ import {
 import {
   WorldFactV1Schema,
   worldLocationKey,
+  worldResourceLedgerAccountKey,
   worldStockKey,
   type WorldLocationRef,
   type WorldLocationStockV1,
   type WorldMutationProgramV1,
+  type WorldResourceKindV1,
   type WorldResourceLedgerAccountRef,
   type WorldTick,
 } from '@daoyou/game-domain/world-simulation';
@@ -86,69 +88,195 @@ function seasonRuleId(
   return locationGrowthRuleId(rule.ruleId, location);
 }
 
-function endpointStockKey(
-  endpoint: WorldResourceLedgerAccountRef,
-): string | null {
-  if (endpoint.account.kind !== 'location') return null;
+function endpointDescription(endpoint: WorldResourceLedgerAccountRef): string {
+  if (endpoint.account.kind !== 'location') {
+    return worldResourceLedgerAccountKey(endpoint);
+  }
   return worldStockKey({
     location: endpoint.account.location,
     resourceId: endpoint.resourceId,
   });
 }
 
+function readWorkingAmount(
+  endpoint: WorldResourceLedgerAccountRef,
+  stocks: ReadonlyMap<string, WorkingStock>,
+  ledger: ReadonlyMap<string, bigint>,
+): bigint | null {
+  const account = endpoint.account;
+  if (account.kind === 'location') {
+    const stock = stocks.get(
+      worldStockKey({
+        location: account.location,
+        resourceId: endpoint.resourceId,
+      }),
+    );
+    return stock ? stock.amount : null;
+  }
+  if (
+    account.kind === 'actor' ||
+    account.kind === 'escrow' ||
+    account.kind === 'external'
+  ) {
+    return ledger.get(worldResourceLedgerAccountKey(endpoint)) ?? 0n;
+  }
+  return null;
+}
+
+function writeWorkingAmount(
+  endpoint: WorldResourceLedgerAccountRef,
+  amount: bigint,
+  opIndex: number,
+  stocks: ReadonlyMap<string, WorkingStock>,
+  ledger: Map<string, bigint>,
+  resources: ReadonlyMap<string, WorldResourceKindV1>,
+): GrowthSettlementFailure | null {
+  const resource = resources.get(endpoint.resourceId);
+  if (!resource) {
+    return fail(
+      'unknown_resource',
+      `Transfer op ${opIndex} references an unknown resource ${endpoint.resourceId}`,
+      'stock.transfer',
+      opIndex,
+    );
+  }
+  const account = endpoint.account;
+  if (account.kind === 'burn' || account.kind === 'mint') return null;
+  if (account.kind === 'location') {
+    const stockKey = worldStockKey({
+      location: account.location,
+      resourceId: endpoint.resourceId,
+    });
+    const stock = stocks.get(stockKey);
+    if (!stock) {
+      return fail(
+        'unknown_stock',
+        `Transfer op ${opIndex} references an unknown stock ${stockKey}`,
+        'stock.transfer',
+        opIndex,
+      );
+    }
+    if (amount > stock.capacity || amount > BigInt(resource.maxAmount)) {
+      return fail(
+        'capacity_exceeded',
+        `Transfer op ${opIndex} would push ${stockKey} above its capacity`,
+        'stock.transfer',
+        opIndex,
+      );
+    }
+    stock.amount = amount;
+    return null;
+  }
+  if (amount > BigInt(resource.maxAmount)) {
+    return fail(
+      'capacity_exceeded',
+      `Transfer op ${opIndex} would push ${endpointDescription(endpoint)} above the resource maximum ${resource.maxAmount}`,
+      'stock.transfer',
+      opIndex,
+    );
+  }
+  ledger.set(worldResourceLedgerAccountKey(endpoint), amount);
+  return null;
+}
+
 /**
- * Mirrors the reducer's ordered stock effects for transfers so a later
- * `stock.grow` sees the working amount (including preceding transfers and
- * growth) rather than the program-entry snapshot.
+ * Mirrors the reducer's ordered stock and ledger effects for transfers so a
+ * later `stock.grow` sees the working amount (including preceding transfers and
+ * growth) rather than the program-entry snapshot. Actor, escrow and external
+ * accounts use the same working ledger balances and maxima as the reducer.
  */
 function applyTransferToWorking(
   op: TransferOp,
   opIndex: number,
   working: ReadonlyMap<string, WorkingStock>,
+  ledger: Map<string, bigint>,
+  resources: ReadonlyMap<string, WorldResourceKindV1>,
 ): GrowthSettlementCheck | null {
   const amount = BigInt(op.amount);
-  const fromKey = endpointStockKey(op.from);
-  if (fromKey) {
-    const source = working.get(fromKey);
-    if (!source) {
-      return fail(
-        'unknown_stock',
-        `Transfer op ${opIndex} references an unknown source stock ${fromKey}`,
-        'stock.transfer',
-        opIndex,
-      );
-    }
-    if (source.amount < amount) {
-      return fail(
-        'insufficient_stock',
-        `Transfer op ${opIndex} cannot debit ${fromKey}: holds ${source.amount}, needs ${amount}`,
-        'stock.transfer',
-        opIndex,
-      );
-    }
-    source.amount -= amount;
+  if (op.from.account.kind === 'mint') {
+    return fail(
+      'mint_source_forbidden',
+      `Transfer op ${opIndex} cannot source from mint`,
+      'stock.transfer',
+      opIndex,
+    );
   }
-  const toKey = endpointStockKey(op.to);
-  if (toKey) {
-    const destination = working.get(toKey);
-    if (!destination) {
-      return fail(
-        'unknown_stock',
-        `Transfer op ${opIndex} references an unknown destination stock ${toKey}`,
-        'stock.transfer',
-        opIndex,
-      );
-    }
-    if (destination.amount + amount > destination.capacity) {
-      return fail(
-        'capacity_exceeded',
-        `Transfer op ${opIndex} would push ${toKey} above capacity ${destination.capacity}`,
-        'stock.transfer',
-        opIndex,
-      );
-    }
-    destination.amount += amount;
+  if (op.from.account.kind === 'burn') {
+    return fail(
+      'unknown_ledger_account',
+      `Transfer op ${opIndex} cannot source from burn`,
+      'stock.transfer',
+      opIndex,
+    );
   }
+  if (op.to.account.kind === 'mint') {
+    return fail(
+      'unknown_ledger_account',
+      `Transfer op ${opIndex} cannot credit mint`,
+      'stock.transfer',
+      opIndex,
+    );
+  }
+
+  const sourceAmount = readWorkingAmount(op.from, working, ledger);
+  if (sourceAmount === null) {
+    return op.from.account.kind === 'location'
+      ? fail(
+          'unknown_stock',
+          `Transfer op ${opIndex} references an unknown source stock ${endpointDescription(op.from)}`,
+          'stock.transfer',
+          opIndex,
+        )
+      : fail(
+          'unknown_ledger_account',
+          `Transfer op ${opIndex} references an unknown source account ${endpointDescription(op.from)}`,
+          'stock.transfer',
+          opIndex,
+        );
+  }
+  if (sourceAmount < amount) {
+    return op.from.account.kind === 'location'
+      ? fail(
+          'insufficient_stock',
+          `Transfer op ${opIndex} cannot debit ${endpointDescription(op.from)}: holds ${sourceAmount}, needs ${amount}`,
+          'stock.transfer',
+          opIndex,
+        )
+      : fail(
+          'insufficient_balance',
+          `Transfer op ${opIndex} cannot debit ${endpointDescription(op.from)}: holds ${sourceAmount}, needs ${amount}`,
+          'stock.transfer',
+          opIndex,
+        );
+  }
+  const destinationAmount = readWorkingAmount(op.to, working, ledger);
+  if (destinationAmount === null && op.to.account.kind === 'location') {
+    return fail(
+      'unknown_stock',
+      `Transfer op ${opIndex} references an unknown destination stock ${endpointDescription(op.to)}`,
+      'stock.transfer',
+      opIndex,
+    );
+  }
+
+  const debit = writeWorkingAmount(
+    op.from,
+    sourceAmount - amount,
+    opIndex,
+    working,
+    ledger,
+    resources,
+  );
+  if (debit) return debit;
+  const credit = writeWorkingAmount(
+    op.to,
+    (destinationAmount ?? 0n) + amount,
+    opIndex,
+    working,
+    ledger,
+    resources,
+  );
+  if (credit) return credit;
   return null;
 }
 
@@ -205,11 +333,24 @@ export function evaluateGrowthSettlement(input: {
   const resources = new Map(
     input.catalog.resources.map((resource) => [resource.resourceId, resource]),
   );
+  const ledger = new Map<string, bigint>();
+  for (const balance of input.state.ledger) {
+    ledger.set(
+      worldResourceLedgerAccountKey(balance.endpoint),
+      BigInt(balance.amount),
+    );
+  }
   const windows = new Map<string, GrowthWindow>();
 
   for (const [opIndex, op] of input.program.ops.entries()) {
     if (op.op === 'stock.transfer') {
-      const failure = applyTransferToWorking(op, opIndex, working);
+      const failure = applyTransferToWorking(
+        op,
+        opIndex,
+        working,
+        ledger,
+        resources,
+      );
       if (failure) return failure;
       continue;
     }
