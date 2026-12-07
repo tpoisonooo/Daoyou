@@ -57,6 +57,7 @@ import { TasksModule } from './tasks/tasks.module.js';
 import { TowerModule } from './tower/tower.module.js';
 import { TransferModule } from './transfer/transfer.module.js';
 import { WandererModule } from './wanderer/wanderer.module.js';
+import { WorldSimulationModule } from './world-simulation/world-simulation.module.js';
 
 @Module({
   imports: [
@@ -118,6 +119,7 @@ import { WandererModule } from './wanderer/wanderer.module.js';
     DungeonModule,
     TowerModule,
     TransferModule,
+    WorldSimulationModule,
     // Namespace authorization fallbacks must follow every concrete route.
     NotFoundModule,
   ],

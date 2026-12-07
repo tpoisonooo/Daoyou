@@ -7,6 +7,10 @@ import {
   DOMAIN_EVENT_STREAM,
   DOMAIN_EVENT_SUBJECT_PREFIX,
 } from '@daoyou/contracts/events';
+import {
+  WORLD_SIMULATION_STREAM,
+  WORLD_SIMULATION_SUBJECT_PREFIX,
+} from '@daoyou/contracts/world-simulation';
 import { COMBAT_V6_REPLAY_STREAM, COMBAT_V6_REPLAY_SUBJECT } from '@daoyou/contracts/combat/runtime';
 import {
   AckPolicy,
@@ -168,6 +172,26 @@ const COMBAT_V6_REPLAY_STREAM_CONFIG: Partial<StreamConfig> = {
   allow_direct: true,
 };
 
+/**
+ * Applied world facts are compact projection messages. PostgreSQL stays the
+ * world/ledger/audit authority; this stream is at-least-once delivery and has
+ * no V1 consumer.
+ */
+const WORLD_SIMULATION_STREAM_CONFIG: Partial<StreamConfig> = {
+  name: WORLD_SIMULATION_STREAM,
+  description: 'Daoyou world simulation compact applied facts',
+  subjects: [`${WORLD_SIMULATION_SUBJECT_PREFIX}.>`],
+  retention: RetentionPolicy.Limits,
+  storage: StorageType.File,
+  discard: DiscardPolicy.Old,
+  max_age: nanos(14 * 24 * 60 * 60 * 1_000),
+  max_bytes: 256 * 1_024 * 1_024,
+  max_msg_size: 64 * 1_024,
+  duplicate_window: nanos(2 * 60 * 1_000),
+  num_replicas: 1,
+  allow_direct: true,
+};
+
 export const CONSUMER_RETRY_DELAYS_MS = [
   1_000,
   5_000,
@@ -312,6 +336,9 @@ export async function ensureMessageTopology(): Promise<void> {
     },
   );
   await ensureStream(COMBAT_V6_REPLAY_STREAM_CONFIG as Partial<StreamConfig> & { name: string });
+  await ensureStream(
+    WORLD_SIMULATION_STREAM_CONFIG as Partial<StreamConfig> & { name: string },
+  );
   await Promise.all([
     ...Object.values(DOMAIN_EVENT_CONSUMERS).map(ensureConsumer),
     ensureBackgroundCommandConsumer(),
@@ -325,5 +352,6 @@ export async function ensureMessageTopology(): Promise<void> {
     commandStream: BACKGROUND_COMMAND_STREAM,
     commandConsumer: BACKGROUND_COMMAND_CONSUMER.name,
     combatV6ReplayStream: COMBAT_V6_REPLAY_STREAM,
+    worldSimulationStream: WORLD_SIMULATION_STREAM,
   });
 }

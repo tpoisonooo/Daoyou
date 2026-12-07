@@ -16,14 +16,22 @@ import {
 } from './codec.js';
 import {
   WorldSimulationConflictError,
+  WorldSimulationIntegrityError,
   WorldSimulationNotFoundError,
 } from './errors.js';
 
 type WorldRow = typeof worldSimulationWorlds.$inferSelect;
 
 function toWorldState(row: WorldRow): WorldStateV1 {
+  if (row.modelVersion !== 1) {
+    throw new WorldSimulationIntegrityError(
+      'world',
+      row.worldId,
+      `unsupported stored model version ${row.modelVersion}`,
+    );
+  }
   return WorldStateV1Schema.parse({
-    version: 1,
+    version: row.modelVersion,
     worldId: row.worldId,
     revision: worldRevisionFromDb(row.revision),
     tick: worldTickFromDb(row.tick),
