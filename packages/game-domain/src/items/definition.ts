@@ -16,8 +16,11 @@ export interface ItemDefinition {
     | 'formation_manual'
     | 'inscription'
     | 'consumable'
-    | 'seed';
+    | 'seed'
+    | 'quest_item'
+    | 'tool';
   stackLimit: number;
+  description?: string;
   skillId?: string;
   manualId?: string;
   patternId?: string;

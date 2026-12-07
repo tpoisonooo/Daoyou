@@ -153,6 +153,22 @@ export const seedAdapter: ItemAdapter = (item) => {
     }),
   };
 };
+export const storyItemAdapter: ItemAdapter = (item, def) => {
+  const type = def.kind === 'quest_item' ? '任务凭记' : '工具';
+  return {
+    summary: {
+      icon: def.kind === 'quest_item' ? '🪧' : '🔪',
+      color: tierColorMap['凡品'],
+      tier: '',
+      type,
+    },
+    preview: (options) => ({
+      header: [field('类型', type), quantity(item, options)],
+      sections: [],
+      ...(def.description ? { description: def.description } : {}),
+    }),
+  };
+};
 export const manualAdapter: ItemAdapter = (item, def) => {
   const manual = CHARACTER_MANUALS_V1.find((m) => m.id === def.manualId)!;
   return {

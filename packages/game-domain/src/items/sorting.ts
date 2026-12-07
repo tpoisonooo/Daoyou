@@ -14,6 +14,8 @@ export const INVENTORY_KINDS = [
   ['blueprint', '图纸'],
   ['material', '材料'],
   ['seed', '灵种'],
+  ['quest_item', '任务凭记'],
+  ['tool', '工具'],
   ['consumable', '丹药与消耗品'],
 ] as const;
 

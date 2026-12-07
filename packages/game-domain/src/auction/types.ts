@@ -14,6 +14,8 @@ export const AUCTION_ITEM_TYPES = [
   'beast_lure',
   'mystery_bag',
   'formation_manual',
+  'quest_item',
+  'tool',
   'beast',
 ] as const;
 
@@ -62,5 +64,7 @@ export const AUCTION_TYPE_NAMES: Record<AuctionItemType, string> = {
   beast_lure: '引妖香',
   mystery_bag: '神秘储物袋',
   formation_manual: '阵法秘籍',
+  quest_item: '任务凭记',
+  tool: '工具',
   beast: '灵兽',
 };

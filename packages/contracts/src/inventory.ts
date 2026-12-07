@@ -33,6 +33,8 @@ export const InventoryQuerySchema = z
         'formation_manual',
         'inscription',
         'consumable',
+        'quest_item',
+        'tool',
       ])
       .default('all'),
     minRank: z.enum(QUALITY_VALUES).optional(),
