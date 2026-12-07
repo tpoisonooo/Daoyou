@@ -6,11 +6,14 @@ import {
   WorldFactV1Schema,
   worldLocationKey,
   worldStockKey,
+  type WorldLocationRef,
+  type WorldLocationStockV1,
   type WorldMutationProgramV1,
-  type WorldStockRef,
+  type WorldResourceLedgerAccountRef,
   type WorldTick,
 } from '@daoyou/game-domain/world-simulation';
 import type {
+  WorldGrowthRuleV1,
   WorldSimulationCatalogV1,
   WorldSimulationRejectionCode,
   WorldSimulationStateV1,
@@ -24,6 +27,8 @@ import {
 import { and, eq, inArray } from 'drizzle-orm';
 import { locationGrowthRuleId } from './catalogState.js';
 
+type GrowthOpKind = 'stock.grow' | 'stock.transfer';
+
 export type GrowthSettlementCheck =
   | { ok: true }
   | {
@@ -31,48 +36,47 @@ export type GrowthSettlementCheck =
       code: WorldSimulationRejectionCode;
       message: string;
       opIndex?: number;
-      op?: 'stock.grow';
+      op?: GrowthOpKind;
     };
 
-type GrowthOp = Extract<
+type GrowthSettlementFailure = Extract<GrowthSettlementCheck, { ok: false }>;
+
+type TransferOp = Extract<
   WorldMutationProgramV1['ops'][number],
-  { op: 'stock.grow' }
+  { op: 'stock.transfer' }
 >;
 
-interface GrowthGroup {
-  stock: WorldStockRef;
-  ops: Array<{ index: number; op: GrowthOp }>;
+interface WorkingStock {
+  entry: WorldLocationStockV1;
+  amount: bigint;
+  capacity: bigint;
 }
 
-function growthGroups(program: WorldMutationProgramV1): GrowthGroup[] {
-  const groups = new Map<string, GrowthGroup>();
-  program.ops.forEach((op, index) => {
-    if (op.op !== 'stock.grow') return;
-    const key = worldStockKey(op.stock);
-    const group = groups.get(key) ?? { stock: op.stock, ops: [] };
-    group.ops.push({ index, op });
-    groups.set(key, group);
-  });
-  return [...groups.values()];
+interface GrowthWindow {
+  ruleId: string;
+  rule: WorldGrowthRuleV1;
+  days: number;
+  total: bigint;
 }
 
 function fail(
   code: WorldSimulationRejectionCode,
   message: string,
+  op: GrowthOpKind,
   opIndex?: number,
-): GrowthSettlementCheck {
+): GrowthSettlementFailure {
   return {
     ok: false,
     code,
     message,
     ...(opIndex === undefined ? {} : { opIndex }),
-    op: 'stock.grow',
+    op,
   };
 }
 
 function seasonRuleId(
   profile: WorldHerbGrowthProfileV1,
-  location: GrowthOp['stock']['location'],
+  location: WorldLocationRef,
 ): string {
   const season = WORLD_SIMULATION_SEED_PAYLOAD.metadata.startSeason;
   const rule = profile.seasons.find((entry) => entry.season === season);
@@ -82,12 +86,105 @@ function seasonRuleId(
   return locationGrowthRuleId(rule.ruleId, location);
 }
 
+function endpointStockKey(
+  endpoint: WorldResourceLedgerAccountRef,
+): string | null {
+  if (endpoint.account.kind !== 'location') return null;
+  return worldStockKey({
+    location: endpoint.account.location,
+    resourceId: endpoint.resourceId,
+  });
+}
+
 /**
- * Enforces content daily growth authority for every stock.grow op in one
- * program. `lastSettledTick` is the last day settlement window; an applied
- * stock.grown fact at that tick proves the window already settled. This makes
- * the seeded tick-0 day settleable exactly once and blocks a second program at
- * the same tick while keeping lastSettledTick within the world clock.
+ * Mirrors the reducer's ordered stock effects for transfers so a later
+ * `stock.grow` sees the working amount (including preceding transfers and
+ * growth) rather than the program-entry snapshot.
+ */
+function applyTransferToWorking(
+  op: TransferOp,
+  opIndex: number,
+  working: ReadonlyMap<string, WorkingStock>,
+): GrowthSettlementCheck | null {
+  const amount = BigInt(op.amount);
+  const fromKey = endpointStockKey(op.from);
+  if (fromKey) {
+    const source = working.get(fromKey);
+    if (!source) {
+      return fail(
+        'unknown_stock',
+        `Transfer op ${opIndex} references an unknown source stock ${fromKey}`,
+        'stock.transfer',
+        opIndex,
+      );
+    }
+    if (source.amount < amount) {
+      return fail(
+        'insufficient_stock',
+        `Transfer op ${opIndex} cannot debit ${fromKey}: holds ${source.amount}, needs ${amount}`,
+        'stock.transfer',
+        opIndex,
+      );
+    }
+    source.amount -= amount;
+  }
+  const toKey = endpointStockKey(op.to);
+  if (toKey) {
+    const destination = working.get(toKey);
+    if (!destination) {
+      return fail(
+        'unknown_stock',
+        `Transfer op ${opIndex} references an unknown destination stock ${toKey}`,
+        'stock.transfer',
+        opIndex,
+      );
+    }
+    if (destination.amount + amount > destination.capacity) {
+      return fail(
+        'capacity_exceeded',
+        `Transfer op ${opIndex} would push ${toKey} above capacity ${destination.capacity}`,
+        'stock.transfer',
+        opIndex,
+      );
+    }
+    destination.amount += amount;
+  }
+  return null;
+}
+
+function settlementDays(
+  stock: WorkingStock,
+  stockKey: string,
+  tick: WorldTick,
+  settledTicks: ReadonlySet<number>,
+): { ok: true; days: number } | GrowthSettlementFailure {
+  const lastSettledTick = stock.entry.lastSettledTick;
+  if (tick < lastSettledTick) {
+    return fail(
+      'tick_regression',
+      `Growth tick ${tick} precedes lastSettledTick ${lastSettledTick} for ${stockKey}`,
+      'stock.grow',
+    );
+  }
+  if (tick === lastSettledTick) {
+    return { ok: true, days: settledTicks.has(tick) ? 0 : 1 };
+  }
+  const elapsed = tick - lastSettledTick;
+  return {
+    ok: true,
+    days: elapsed + (settledTicks.has(lastSettledTick) ? 0 : 1),
+  };
+}
+
+/**
+ * Enforces content daily growth authority and recovering/dormant refusal
+ * against the ordered working stock state produced by earlier program
+ * operations. A transfer that empties a stock before a grow therefore makes
+ * that grow dormant, while a transfer that lifts a recovering stock to the
+ * threshold before a grow makes it eligible. Aggregate growth per stock is
+ * still bounded by whole unsettled days × the content daily rate, and a
+ * durable stock.grown fact at `lastSettledTick` blocks a second same-tick
+ * settlement.
  */
 export function evaluateGrowthSettlement(input: {
   program: WorldMutationProgramV1;
@@ -97,180 +194,196 @@ export function evaluateGrowthSettlement(input: {
   settledGrowthTicksByStock: ReadonlyMap<string, ReadonlySet<number>>;
 }): GrowthSettlementCheck {
   const profile = WORLD_SIMULATION_SEED_PAYLOAD.growthProfile;
-  const stocks = new Map(
-    input.state.stocks.map((stock) => [worldStockKey(stock.stock), stock]),
-  );
+  const working = new Map<string, WorkingStock>();
+  for (const stock of input.state.stocks) {
+    working.set(worldStockKey(stock.stock), {
+      entry: stock,
+      amount: BigInt(stock.amount),
+      capacity: BigInt(stock.capacity),
+    });
+  }
   const resources = new Map(
     input.catalog.resources.map((resource) => [resource.resourceId, resource]),
   );
+  const windows = new Map<string, GrowthWindow>();
 
-  for (const group of growthGroups(input.program)) {
-    const stockKey = worldStockKey(group.stock);
-    const stock = stocks.get(stockKey);
-    const first = group.ops[0];
+  for (const [opIndex, op] of input.program.ops.entries()) {
+    if (op.op === 'stock.transfer') {
+      const failure = applyTransferToWorking(op, opIndex, working);
+      if (failure) return failure;
+      continue;
+    }
+    if (op.op !== 'stock.grow') continue;
+
+    const stockKey = worldStockKey(op.stock);
+    const stock = working.get(stockKey);
     if (!stock) {
       return fail(
         'unknown_stock',
         `Growth references an unknown stock ${stockKey}`,
-        first?.index,
+        'stock.grow',
+        opIndex,
       );
     }
-    const resource = resources.get(group.stock.resourceId);
+    const resource = resources.get(op.stock.resourceId);
     if (!resource) {
       return fail(
         'unknown_resource',
-        `Growth references an unknown resource ${group.stock.resourceId}`,
-        first?.index,
+        `Growth references an unknown resource ${op.stock.resourceId}`,
+        'stock.grow',
+        opIndex,
       );
     }
     if (!resource.naturallyGrowing) {
       return fail(
         'resource_not_growth_capable',
         `Resource ${resource.resourceId} does not grow naturally`,
-        first?.index,
-      );
-    }
-    if (stock.stock.resourceId !== group.stock.resourceId) {
-      return fail(
-        'unknown_stock',
-        `Growth stock ${stockKey} does not match the registered resource`,
-        first?.index,
+        'stock.grow',
+        opIndex,
       );
     }
 
-    const ruleIds = new Set(group.ops.map(({ op }) => op.growthRuleId));
-    if (ruleIds.size !== 1) {
-      return fail(
-        'growth_rule_mismatch',
-        `One program uses multiple growth rules for ${stockKey}`,
-        first?.index,
-      );
-    }
-    const ruleId = [...ruleIds][0]!;
-    const expectedRuleId = seasonRuleId(profile, stock.stock.location);
-    const recoveringRuleId = locationGrowthRuleId(
-      profile.recovering.ruleId,
-      stock.stock.location,
-    );
-    const dormantRuleId = locationGrowthRuleId(
-      profile.dormant.ruleId,
-      stock.stock.location,
-    );
-    if (ruleId !== expectedRuleId) {
-      if (ruleId === recoveringRuleId) {
+    let window = windows.get(stockKey);
+    if (window) {
+      if (window.ruleId !== op.growthRuleId) {
         return fail(
           'growth_rule_mismatch',
-          `Recovering growth is declared in the catalog but V1 refuses recovering-mode settlement for ${stockKey}`,
-          first?.index,
+          `One program uses multiple growth rules for ${stockKey}`,
+          'stock.grow',
+          opIndex,
         );
       }
-      if (ruleId === dormantRuleId) {
-        return fail(
-          'growth_rule_mismatch',
-          `Dormant growth is declared in the catalog but V1 refuses dormant-mode settlement for ${stockKey}`,
-          first?.index,
-        );
-      }
-      return fail(
-        'growth_rule_mismatch',
-        `Growth rule ${ruleId} is not the current ${WORLD_SIMULATION_SEED_PAYLOAD.metadata.startSeason} rule for ${stockKey}`,
-        first?.index,
-      );
-    }
-
-    const rule = input.catalog.growthRules.find(
-      (candidate) =>
-        candidate.growthRuleId === ruleId &&
-        candidate.resourceId === stock.stock.resourceId &&
-        worldLocationKey(candidate.location) ===
-          worldLocationKey(stock.stock.location),
-    );
-    if (!rule) {
-      return fail(
-        'growth_rule_mismatch',
-        `Growth rule ${ruleId} is not registered for ${stockKey}`,
-        first?.index,
-      );
-    }
-    if (rule.amountPerWorldDay === '0') {
-      return fail(
-        'growth_rule_empty',
-        `Growth rule ${ruleId} produces nothing`,
-        first?.index,
-      );
-    }
-
-    const amount = BigInt(stock.amount);
-    const capacity = BigInt(stock.capacity);
-    const threshold =
-      (capacity * BigInt(profile.recovering.thresholdPercentOfCapacity)) / 100n;
-    if (amount === 0n) {
-      return fail(
-        'growth_rule_mismatch',
-        `Stock ${stockKey} is in dormant mode (0/${stock.capacity}); V1 refuses dormant recovery until mode history is replayable`,
-        first?.index,
-      );
-    }
-    if (amount < threshold) {
-      return fail(
-        'growth_rule_mismatch',
-        `Stock ${stockKey} is in recovering mode (${stock.amount}/${stock.capacity} below ${threshold}/${capacity}); V1 refuses recovering settlement until mode history is replayable`,
-        first?.index,
-      );
-    }
-
-    const lastSettledTick = stock.lastSettledTick;
-    if (input.tick < lastSettledTick) {
-      return fail(
-        'tick_regression',
-        `Growth tick ${input.tick} precedes lastSettledTick ${lastSettledTick} for ${stockKey}`,
-        first?.index,
-      );
-    }
-    const settledTicks =
-      input.settledGrowthTicksByStock.get(stockKey) ?? new Set<number>();
-    let days: number;
-    if (input.tick === lastSettledTick) {
-      days = settledTicks.has(input.tick) ? 0 : 1;
     } else {
-      const elapsed = input.tick - lastSettledTick;
-      days = elapsed + (settledTicks.has(lastSettledTick) ? 0 : 1);
+      const expectedRuleId = seasonRuleId(profile, stock.entry.stock.location);
+      const recoveringRuleId = locationGrowthRuleId(
+        profile.recovering.ruleId,
+        stock.entry.stock.location,
+      );
+      const dormantRuleId = locationGrowthRuleId(
+        profile.dormant.ruleId,
+        stock.entry.stock.location,
+      );
+      if (op.growthRuleId !== expectedRuleId) {
+        if (op.growthRuleId === recoveringRuleId) {
+          return fail(
+            'growth_rule_mismatch',
+            `Recovering growth is declared in the catalog but V1 refuses recovering-mode settlement for ${stockKey}`,
+            'stock.grow',
+            opIndex,
+          );
+        }
+        if (op.growthRuleId === dormantRuleId) {
+          return fail(
+            'growth_rule_mismatch',
+            `Dormant growth is declared in the catalog but V1 refuses dormant-mode settlement for ${stockKey}`,
+            'stock.grow',
+            opIndex,
+          );
+        }
+        return fail(
+          'growth_rule_mismatch',
+          `Growth rule ${op.growthRuleId} is not the current ${WORLD_SIMULATION_SEED_PAYLOAD.metadata.startSeason} rule for ${stockKey}`,
+          'stock.grow',
+          opIndex,
+        );
+      }
+      const rule = input.catalog.growthRules.find(
+        (candidate) =>
+          candidate.growthRuleId === op.growthRuleId &&
+          candidate.resourceId === stock.entry.stock.resourceId &&
+          worldLocationKey(candidate.location) ===
+            worldLocationKey(stock.entry.stock.location),
+      );
+      if (!rule) {
+        return fail(
+          'growth_rule_mismatch',
+          `Growth rule ${op.growthRuleId} is not registered for ${stockKey}`,
+          'stock.grow',
+          opIndex,
+        );
+      }
+      if (rule.amountPerWorldDay === '0') {
+        return fail(
+          'growth_rule_empty',
+          `Growth rule ${op.growthRuleId} produces nothing`,
+          'stock.grow',
+          opIndex,
+        );
+      }
+      const days = settlementDays(
+        stock,
+        stockKey,
+        input.tick,
+        input.settledGrowthTicksByStock.get(stockKey) ?? new Set<number>(),
+      );
+      if (!days.ok) return days;
+      if (days.days <= 0) {
+        return fail(
+          'budget_exceeded',
+          `No unsettled world day is available for ${stockKey} at tick ${input.tick} (lastSettledTick ${stock.entry.lastSettledTick})`,
+          'stock.grow',
+          opIndex,
+        );
+      }
+      window = {
+        ruleId: op.growthRuleId,
+        rule,
+        days: days.days,
+        total: 0n,
+      };
+      windows.set(stockKey, window);
     }
-    if (days <= 0) {
+
+    const threshold =
+      (stock.capacity * BigInt(profile.recovering.thresholdPercentOfCapacity)) /
+      100n;
+    if (stock.amount === 0n) {
       return fail(
-        'budget_exceeded',
-        `No unsettled world day is available for ${stockKey} at tick ${input.tick} (lastSettledTick ${lastSettledTick})`,
-        first?.index,
+        'growth_rule_mismatch',
+        `Stock ${stockKey} is in dormant mode (0/${stock.capacity}) at ordered op ${opIndex}; V1 refuses dormant recovery until mode history is replayable`,
+        'stock.grow',
+        opIndex,
+      );
+    }
+    if (stock.amount < threshold) {
+      return fail(
+        'growth_rule_mismatch',
+        `Stock ${stockKey} is in recovering mode (${stock.amount}/${stock.capacity} below ${threshold}/${stock.capacity}) at ordered op ${opIndex}; V1 refuses recovering settlement until mode history is replayable`,
+        'stock.grow',
+        opIndex,
       );
     }
 
-    let total = 0n;
-    for (const { index, op } of group.ops) {
-      if (BigInt(op.amount) > BigInt(rule.maxAmountPerApplication)) {
-        return fail(
-          'growth_rule_mismatch',
-          `Growth op ${index} exceeds the per-application cap ${rule.maxAmountPerApplication} of ${ruleId}`,
-          index,
-        );
-      }
-      total += BigInt(op.amount);
-    }
-    const authority = BigInt(days) * BigInt(rule.amountPerWorldDay);
-    if (total > authority) {
+    const growAmount = BigInt(op.amount);
+    if (growAmount > BigInt(window.rule.maxAmountPerApplication)) {
       return fail(
-        'budget_exceeded',
-        `Aggregate growth ${total} for ${stockKey} exceeds ${days} world day(s) x ${rule.amountPerWorldDay} = ${authority}`,
-        first?.index,
+        'growth_rule_mismatch',
+        `Growth op ${opIndex} exceeds the per-application cap ${window.rule.maxAmountPerApplication} of ${window.ruleId}`,
+        'stock.grow',
+        opIndex,
       );
     }
-    const remaining = capacity - amount;
-    if (total > remaining) {
+    const nextTotal = window.total + growAmount;
+    const authority =
+      BigInt(window.days) * BigInt(window.rule.amountPerWorldDay);
+    if (nextTotal > authority) {
+      return fail(
+        'budget_exceeded',
+        `Aggregate growth ${nextTotal} for ${stockKey} exceeds ${window.days} world day(s) x ${window.rule.amountPerWorldDay} = ${authority}`,
+        'stock.grow',
+        opIndex,
+      );
+    }
+    if (stock.amount + growAmount > stock.capacity) {
       return fail(
         'capacity_exceeded',
-        `Aggregate growth ${total} for ${stockKey} exceeds the remaining capacity ${remaining}`,
-        first?.index,
+        `Aggregate growth ${nextTotal} for ${stockKey} exceeds the remaining capacity ${stock.capacity - stock.amount}`,
+        'stock.grow',
+        opIndex,
       );
     }
+    stock.amount += growAmount;
+    window.total = nextTotal;
   }
   return { ok: true };
 }
