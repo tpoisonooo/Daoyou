@@ -27,7 +27,11 @@ import {
   type WorldSimulationCatalogV1,
   type WorldSimulationStateV1,
 } from '@daoyou/game-rules/world-simulation';
-import type { DbExecutor } from '@server/lib/drizzle/db.js';
+import type {
+  DbClient,
+  DbExecutor,
+  DbTransaction,
+} from '@server/lib/drizzle/db.js';
 import { runDbTasks } from '@server/lib/drizzle/db.js';
 import {
   listActorRows,
@@ -36,7 +40,10 @@ import {
   listNpcStates,
 } from '@server/lib/repositories/world-simulation/actorRepository.js';
 import { listCaches } from '@server/lib/repositories/world-simulation/cacheRepository.js';
-import { WorldSimulationIntegrityError } from '@server/lib/repositories/world-simulation/errors.js';
+import {
+  WorldSimulationConflictError,
+  WorldSimulationIntegrityError,
+} from '@server/lib/repositories/world-simulation/errors.js';
 import { listLedgerBalances } from '@server/lib/repositories/world-simulation/ledgerRepository.js';
 import { listLocations } from '@server/lib/repositories/world-simulation/locationRepository.js';
 import { listPopulationCohorts } from '@server/lib/repositories/world-simulation/populationRepository.js';
@@ -53,6 +60,14 @@ function compareStrings(left: string, right: string): number {
 
 function uniqueSorted(values: readonly string[]): string[] {
   return [...new Set(values)].sort(compareStrings);
+}
+
+function cohortKey(cohort: {
+  cohortId: string;
+  actor: WorldActorRef;
+  location: WorldLocationRef;
+}): string {
+  return `${cohort.cohortId}#${worldActorKey(cohort.actor)}#${worldLocationKey(cohort.location)}`;
 }
 
 function fail(detail: string): never {
@@ -161,6 +176,38 @@ function buildGrowthRules(
           rate.amountPerTick === '0' ? '1' : rate.amountPerTick,
       });
     }
+  }
+  const defaultSeason = profile.seasons.find(
+    (season) => season.season === profile.defaultSeason,
+  );
+  if (!defaultSeason) {
+    fail('the content growth profile has no default season rule');
+  }
+  for (const rate of defaultSeason.rates) {
+    const recoveringAmount =
+      (BigInt(rate.amountPerTick) *
+        BigInt(profile.recovering.multiplierNumerator)) /
+      BigInt(profile.recovering.multiplierDenominator);
+    const recovering = recoveringAmount.toString();
+    rules.push({
+      version: 1,
+      growthRuleId: locationGrowthRuleId(
+        profile.recovering.ruleId,
+        rate.location,
+      ),
+      resourceId: profile.resourceId,
+      location: rate.location,
+      amountPerWorldDay: recovering,
+      maxAmountPerApplication: recovering === '0' ? '1' : recovering,
+    });
+    rules.push({
+      version: 1,
+      growthRuleId: locationGrowthRuleId(profile.dormant.ruleId, rate.location),
+      resourceId: profile.resourceId,
+      location: rate.location,
+      amountPerWorldDay: profile.dormant.amountPerTick,
+      maxAmountPerApplication: '1',
+    });
   }
   return rules.sort((left, right) =>
     compareStrings(left.growthRuleId, right.growthRuleId),
@@ -474,9 +521,14 @@ function assertSeedStateDrift(
     }
   }
 
+  assertSameKeySet(
+    'population cohort',
+    plan.cohorts.map((cohort) => cohortKey(cohort.cohort)),
+    state.cohorts.map((cohort) => cohortKey(cohort.cohort)),
+  );
   for (const expected of plan.cohorts) {
     const actual = state.cohorts.find(
-      (cohort) => cohort.cohort.cohortId === expected.cohort.cohortId,
+      (cohort) => cohortKey(cohort.cohort) === cohortKey(expected.cohort),
     );
     if (!actual) fail(`cohort ${expected.cohort.cohortId} is missing`);
     if (
@@ -519,12 +571,19 @@ function assertSeedStateDrift(
     }
   }
   for (const expected of plan.doctrineRevisions) {
-    if (
-      !state.doctrines.some(
-        (doctrine) => doctrine.revisionId === expected.revisionId,
-      )
-    ) {
+    const actual = state.doctrines.find(
+      (doctrine) => doctrine.revisionId === expected.revisionId,
+    );
+    if (!actual) {
       fail(`seed doctrine ${expected.revisionId} is missing`);
+    }
+    if (
+      canonicalizeWorldSimulationJson(actual) !==
+      canonicalizeWorldSimulationJson(expected)
+    ) {
+      fail(
+        `seed doctrine ${expected.revisionId} differs from the content seed`,
+      );
     }
   }
 }
@@ -586,5 +645,43 @@ export async function assembleWorldSimulationState(
     );
   }
   assertSeedStateDrift(state, plan);
+  const finalWorld = await readWorldStateOrThrow(
+    executor,
+    WORLD_SIMULATION_WORLD_ID,
+  );
+  if (
+    finalWorld.revision !== world.revision ||
+    finalWorld.tick !== world.tick
+  ) {
+    throw new WorldSimulationConflictError(
+      'world state',
+      world.worldId,
+      `world advanced during state assembly from revision ${world.revision}/tick ${world.tick} to revision ${finalWorld.revision}/tick ${finalWorld.tick}`,
+    );
+  }
   return { world, ...catalogAssembly, state };
+}
+
+/**
+ * Reads the complete world state from one repeatable-read, read-only MVCC
+ * snapshot so the world row and every entity row belong to the same revision.
+ * The final revision reread inside `assembleWorldSimulationState` is a second
+ * guard against callers that use a weaker isolation level.
+ */
+export async function withWorldSimulationStateSnapshot<T>(
+  db: DbClient,
+  read: (tx: DbTransaction) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (tx) => read(tx), {
+    isolationLevel: 'repeatable read',
+    accessMode: 'read only',
+  });
+}
+
+export function readWorldSimulationStateSnapshot(
+  db: DbClient,
+): Promise<WorldStateAssembly> {
+  return withWorldSimulationStateSnapshot(db, (tx) =>
+    assembleWorldSimulationState(tx),
+  );
 }

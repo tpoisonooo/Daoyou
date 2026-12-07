@@ -11,6 +11,7 @@ import {
 import {
   applyWorldSimulationTransition,
   buildWorldSimulationStateIndex,
+  createWorldSimulationRejection,
   type WorldSimulationPlanV1,
   type WorldSimulationStateDeltasV1,
   type WorldSimulationStateV1,
@@ -51,14 +52,22 @@ import {
 import { randomUUID } from 'node:crypto';
 import { assembleWorldSimulationState } from './catalogState.js';
 import { WorldSimulationExecutionError } from './errors.js';
+import {
+  evaluateGrowthSettlement,
+  loadGrowthSettlementTicks,
+} from './growth.js';
 import { appendAppliedFactOutbox } from './outbox.js';
 import {
   checkWorldMutationProgramHash,
   sameWorldMutationProgram,
   sha256ProgramHasher,
 } from './programHash.js';
+import {
+  extractSqlState,
+  isRetryableTransactionError,
+  isUniqueViolationError,
+} from './sqlstate.js';
 
-const RETRYABLE_TRANSACTION_CODES = new Set(['40P01', '40001', '55P03']);
 const MAX_TRANSACTION_ATTEMPTS = 3;
 
 type AppliedReceipt = Extract<
@@ -335,17 +344,6 @@ async function persistStateDeltas(
   }
 }
 
-function isRetryableTransactionError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    RETRYABLE_TRANSACTION_CODES.has(
-      String((error as { code?: unknown }).code ?? ''),
-    )
-  );
-}
-
 async function runRetryableTransaction<T>(run: () => Promise<T>): Promise<T> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_TRANSACTION_ATTEMPTS; attempt += 1) {
@@ -359,6 +357,11 @@ async function runRetryableTransaction<T>(run: () => Promise<T>): Promise<T> {
       ) {
         throw error;
       }
+      console.warn('[world-simulation] retrying transaction after SQLSTATE', {
+        sqlState: extractSqlState(error),
+        attempt,
+        maxAttempts: MAX_TRANSACTION_ATTEMPTS,
+      });
       await new Promise((resolve) =>
         setTimeout(
           resolve,
@@ -440,6 +443,27 @@ export class WorldSimulationExecutorService {
         'world',
         proposal.worldId,
         'state assembly observed an unexpected world revision',
+      );
+    }
+    const settledGrowthTicksByStock = await loadGrowthSettlementTicks(tx, {
+      worldId: proposal.worldId,
+      tick: world.tick,
+      state,
+      program: evaluated.program,
+    });
+    const growth = evaluateGrowthSettlement({
+      program: evaluated.program,
+      state,
+      catalog,
+      tick: world.tick,
+      settledGrowthTicksByStock,
+    });
+    if (!growth.ok) {
+      throw new WorldSimulationExecutionError(
+        createWorldSimulationRejection('apply', growth.code, growth.message, {
+          ...(growth.opIndex === undefined ? {} : { opIndex: growth.opIndex }),
+          ...(growth.op === undefined ? {} : { op: growth.op }),
+        }),
       );
     }
     const plan = applyWorldSimulationTransition({
@@ -554,11 +578,24 @@ export class WorldSimulationExecutorService {
     );
     if (replay) return receiptOutcome(replay, record);
 
-    const committed = await runRetryableTransaction(() =>
-      this.db.transaction((tx) =>
-        this.applyInTransaction(tx, input.proposalId),
-      ),
-    );
+    const committed = await (async () => {
+      try {
+        return await runRetryableTransaction(() =>
+          this.db.transaction((tx) =>
+            this.applyInTransaction(tx, input.proposalId),
+          ),
+        );
+      } catch (error) {
+        if (isUniqueViolationError(error)) {
+          throw new WorldSimulationConflictError(
+            'world transition',
+            input.proposalId,
+            'a unique world transition record already exists',
+          );
+        }
+        throw error;
+      }
+    })();
     if (committed.outboxMessageId) {
       await publishTransactionalMessage(committed.outboxMessageId).catch(
         (error) => {
