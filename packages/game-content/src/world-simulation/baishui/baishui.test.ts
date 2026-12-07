@@ -1483,7 +1483,7 @@ describe('阿禾与常青的全局身份、保护与终局', () => {
 });
 
 describe('物品目录、遗藏模板与确定性终局', () => {
-  it('registers the herb material identity and leaves new world items pending', () => {
+  it('registers the herb material identity and the fixed changqi props', () => {
     const herb = WORLD_ITEM_SEEDS.find(
       (item) => item.itemId === 'story.herb.ningxi-root',
     )!;
@@ -1494,13 +1494,34 @@ describe('物品目录、遗藏模板与确定性终局', () => {
       inventoryGrant: 'story-material',
     });
     expect(herb.notes.text).toContain('根皮黄褐');
-    for (const itemId of [
-      'world.item.pharmacy-tally',
-      'world.item.gatherer-knife',
-    ]) {
+    const fixedProps = {
+      'world.item.pharmacy-tally': 'quest_item',
+      'world.item.gatherer-knife': 'tool',
+    } as const;
+    for (const [itemId, kind] of Object.entries(fixedProps)) {
       const item = WORLD_ITEM_SEEDS.find((entry) => entry.itemId === itemId)!;
-      expect(item.inventoryGrant).toBe('pending-inventory-registration');
-      expect(ITEM_DEFINITIONS.some((entry) => entry.id === itemId)).toBe(false);
+      const definition = ITEM_DEFINITIONS.find((entry) => entry.id === itemId);
+      expect(item.inventoryGrant).toBe('inventory-item');
+      expect(definition).toMatchObject({
+        name: item.displayName,
+        kind,
+        stackLimit: item.stackLimit,
+      });
+      expect(definition?.description).toBeTruthy();
+    }
+  });
+
+  it('maps every changqi cache item to a registered inventory grant', () => {
+    for (const cacheItem of CHANGQI_CACHE_TEMPLATE.items) {
+      const item = WORLD_ITEM_SEEDS.find(
+        (entry) => entry.itemId === cacheItem.itemId,
+      )!;
+      if (item.inventoryGrant === 'inventory-item') {
+        expect(itemIds.has(cacheItem.itemId)).toBe(true);
+      } else {
+        expect(item.inventoryGrant).toBe('story-material');
+        expect(materialIds.has(cacheItem.itemId)).toBe(true);
+      }
     }
   });
 

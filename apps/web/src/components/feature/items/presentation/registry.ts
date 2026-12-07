@@ -9,6 +9,7 @@ import {
   beastLureAdapter,
   rejuvenationAdapter,
   seedAdapter,
+  storyItemAdapter,
 } from './basic';
 import { consumableAdapter } from './consumable';
 import { equipmentAdapter } from './equipment';
@@ -31,6 +32,8 @@ const adapters = {
   beast_rejuvenation: rejuvenationAdapter,
   beast_lure: beastLureAdapter,
   mystery_bag: mysteryBagAdapter,
+  quest_item: storyItemAdapter,
+  tool: storyItemAdapter,
 } satisfies Record<ItemDefinition['kind'], ItemAdapter>;
 
 export function resolveItemPresentation(item: DisplayItem) {

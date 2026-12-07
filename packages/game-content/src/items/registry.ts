@@ -11,6 +11,7 @@ import { MATERIAL_ITEM } from './materials.js';
 import { INSCRIPTION_ITEMS } from './inscriptions.js';
 import { MYSTERY_BAGS } from './mystery-bags.js';
 import { SEED_ITEM } from './seeds.js';
+import { WORLD_ITEM_DEFINITIONS } from './world-items.js';
 import type { ItemDefinition } from '@daoyou/game-domain/inventory';
 export const ITEM_DEFINITIONS: readonly ItemDefinition[] = [
   ...BOOKS,
@@ -29,6 +30,7 @@ export const ITEM_DEFINITIONS: readonly ItemDefinition[] = [
   ...MANUAL_JADES,
   { id: FORMATION_MANUAL_ID, name: '阵法秘籍', kind: 'formation_manual', stackLimit: 99 },
   ...INSCRIPTION_ITEMS,
+  ...WORLD_ITEM_DEFINITIONS,
 ];
 const definitions = new Map(ITEM_DEFINITIONS.map((item) => [item.id, item]));
 export function findItemDefinition(id: string) {
