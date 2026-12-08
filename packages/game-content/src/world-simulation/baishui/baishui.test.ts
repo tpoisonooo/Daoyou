@@ -1,10 +1,10 @@
 import {
-  WORLD_STABLE_ID_PATTERN,
-  WorldStateV1Schema,
   canonicalizeWorldSimulationJson,
   compareWorldAmounts,
   parseWorldAmount,
   sameWorldLocation,
+  WORLD_STABLE_ID_PATTERN,
+  WorldStateV1Schema,
   type WorldActorRef,
   type WorldKnowledgeRef,
   type WorldLocationRef,
@@ -29,8 +29,15 @@ import {
 } from '../../world/map.js';
 import {
   BAISHUI_HERB_GROWTH_PROFILE,
+  BAISHUI_LIVING_ROUTE_IDS,
+  BAISHUI_LIVING_ROUTINES,
   BAISHUI_POPULATION_DYNAMICS,
   BAISHUI_PROVISIONAL_PROFILE,
+  BAISHUI_SCHEDULE_HANDLER_KEYS,
+  BAISHUI_SCHEDULE_HANDLERS,
+  BAISHUI_SCHEDULE_IDS,
+  BAISHUI_SILENT_ZONE_FACILITY_ID,
+  BAISHUI_STANDING_FLOW_HANDLER_KEYS,
   BAISHUI_TOWN_POPULATION_COHORT,
   CHANGQI_CACHE_TEMPLATE,
   CHANGQI_TERMINAL_DEMO,
@@ -50,6 +57,7 @@ import {
   WORLD_SIMULATION_SEED_STATE,
   WORLD_STORY_GUARD,
   WORLD_SUBJECT_DOCTRINES,
+  WorldBaishuiLivingRoutinesV1Schema,
 } from './index.js';
 
 type JsonRecord = Record<string, unknown>;
@@ -1808,6 +1816,325 @@ describe('日程、时间线与剧情保护', () => {
         (schedule) => schedule.scheduleId === 'schedule.changqi.terminal-demo',
       )!.location,
     ).toEqual(WORLD_LOCATION_REFS.foothillPavilion);
+  });
+});
+
+describe('白水生活日程：路线、回收顺序与处理器映射', () => {
+  it('keeps the canonical seed payload and hash unchanged', () => {
+    expect(WORLD_SIMULATION_SEED_PAYLOAD).not.toHaveProperty('livingRoutines');
+    expect(WORLD_SIMULATION_SEED_HASH).toBe(
+      'sha256:8306c79e9a56a33891de356fa58600ac90b6c4672637bfd42da4f8135725194f',
+    );
+    expect(WORLD_SIMULATION_SEED_HASH_INPUT).toBe(
+      canonicalizeWorldSimulationJson(WORLD_SIMULATION_SEED_PAYLOAD),
+    );
+  });
+
+  it('re-validates the living profile and resolves every route place, facility and knowledge ref', () => {
+    expect(
+      WorldBaishuiLivingRoutinesV1Schema.parse(BAISHUI_LIVING_ROUTINES),
+    ).toEqual(BAISHUI_LIVING_ROUTINES);
+    expect(BAISHUI_LIVING_ROUTINES.worldId).toBe('world.baishui');
+    for (const route of BAISHUI_LIVING_ROUTINES.routes) {
+      for (const step of route.steps) {
+        const area = areaContents.get(step.location.areaId);
+        const place = area?.places.find(
+          (candidate) => candidate.id === step.location.placeId,
+        );
+        expect(
+          place,
+          `unknown route place: ${step.location.areaId}/${step.location.placeId}`,
+        ).toBeDefined();
+        expect(placeIds.has(step.location.placeId)).toBe(true);
+        if (step.facilityRefId) {
+          expect(
+            place?.scene?.facilities?.some(
+              (facility) => facility.id === step.facilityRefId,
+            ),
+            `unknown route facility: ${step.facilityRefId}`,
+          ).toBe(true);
+          expect(facilityIds.has(step.facilityRefId)).toBe(true);
+        }
+      }
+    }
+    for (const ref of collectKnowledgeRefs(BAISHUI_LIVING_ROUTINES)) {
+      assertKnowledgeRef(ref);
+    }
+  });
+
+  it('keeps Ahe on the documented morning loop with story precedence', () => {
+    const route = BAISHUI_LIVING_ROUTINES.routes.find(
+      (candidate) =>
+        candidate.routeId === BAISHUI_LIVING_ROUTE_IDS.aheMorningFerry,
+    );
+    expect(route).toBeDefined();
+    expect(route!.actor).toEqual(WORLD_ACTOR_REFS.ahe);
+    expect(route!.storyEncounterPrecedence).toBe(true);
+    expect(
+      route!.steps.map(
+        (step) => `${step.location.areaId}/${step.location.placeId}`,
+      ),
+    ).toEqual([
+      'TN_MINE_VALLEY/village-ferry',
+      'TN_YUE_01/foothill-pavilion',
+      'TN_YUE_01/baishui-ferry',
+      'TN_MINE_VALLEY/village-ferry',
+    ]);
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.aheDailyFerry],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.aheDailyFerry,
+      routeId: BAISHUI_LIVING_ROUTE_IDS.aheMorningFerry,
+      storyEncounterPrecedence: true,
+      claimsCaches: false,
+    });
+  });
+
+  it('keeps Huangfeng alternating between foothill and ferry without the reed-berth', () => {
+    const route = BAISHUI_LIVING_ROUTINES.routes.find(
+      (candidate) =>
+        candidate.routeId === BAISHUI_LIVING_ROUTE_IDS.huangfengPatrol,
+    );
+    expect(route).toBeDefined();
+    expect(route!.actor).toEqual(WORLD_ACTOR_REFS.huangfeng);
+    expect(route!.steps.map((step) => step.location.placeId)).toEqual([
+      'foothill-pavilion',
+      'baishui-ferry',
+    ]);
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.huangfengPatrolFoothill],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.huangfengPatrolFoothill,
+      patrolLeg: 'foothill',
+      silentZoneAware: true,
+    });
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.huangfengPatrolFerry],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.huangfengPatrolFerry,
+      patrolLeg: 'ferry',
+      silentZoneAware: true,
+    });
+  });
+
+  it('never lets a living route step enter the silent reed-berth', () => {
+    for (const route of BAISHUI_LIVING_ROUTINES.routes) {
+      expect(route.silentZoneAware).toBe(true);
+      expect(route.forbiddenFacilityIds).toContain(
+        BAISHUI_SILENT_ZONE_FACILITY_ID,
+      );
+      for (const step of route.steps) {
+        expect(step.location.placeId).not.toBe(BAISHUI_SILENT_ZONE_FACILITY_ID);
+        expect(step.facilityRefId).not.toBe(BAISHUI_SILENT_ZONE_FACILITY_ID);
+      }
+    }
+  });
+
+  it('binds every one of the thirteen schedules to one stable handler key', () => {
+    const scheduleIds = WORLD_SCHEDULE_SEEDS.map(
+      (schedule) => schedule.scheduleId,
+    ).sort();
+    const boundIds = BAISHUI_LIVING_ROUTINES.scheduleHandlers
+      .map((binding) => binding.scheduleId)
+      .sort();
+    expect(boundIds).toEqual(scheduleIds);
+    expect(Object.keys(BAISHUI_SCHEDULE_HANDLERS).sort()).toEqual(scheduleIds);
+    expect(new Set(boundIds).size).toBe(13);
+    const handlerKeys = BAISHUI_LIVING_ROUTINES.scheduleHandlers.map(
+      (binding) => binding.handler.handlerKey,
+    );
+    expect(new Set(handlerKeys).size).toBe(13);
+    for (const binding of BAISHUI_LIVING_ROUTINES.scheduleHandlers) {
+      expect(
+        BAISHUI_SCHEDULE_HANDLERS[
+          binding.scheduleId as keyof typeof BAISHUI_SCHEDULE_HANDLERS
+        ],
+      ).toEqual(binding.handler);
+      expect(binding.handler.handlerKey).toMatch(WORLD_STABLE_ID_PATTERN);
+    }
+  });
+
+  it('states the deterministic pharmacy, population and cache numbers', () => {
+    const profile = BAISHUI_PROVISIONAL_PROFILE;
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.pharmacyConsumption],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.pharmacyConsumption,
+      location: WORLD_LOCATION_REFS.baishuiTown,
+      resourceId: profile.pharmacy.resourceId,
+      residentConsumptionPerTick: '6',
+      spoilagePerTick: '1',
+      priority: 'residents-first',
+      ledger: 'location-stock',
+    });
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.huangfengDrugTax],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.huangfengDrugTax,
+      location: WORLD_LOCATION_REFS.baishuiTown,
+      resourceId: profile.pharmacy.resourceId,
+      taxPerTick: '1',
+      taxPercentOfHarvest: 10,
+      destination: 'external-account',
+    });
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.wanqiaoHerbOrder],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.wanqiaoHerbOrder,
+      destination: WORLD_LOCATION_REFS.baishuiTown,
+      resourceId: profile.pharmacy.resourceId,
+      orderAmount: '4',
+      orderEveryTicks: 7,
+      overdueTicks: 2,
+      priority: 'residents-first',
+      ledger: 'external-account',
+    });
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.births],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.births,
+      cohortId: 'baishui-town.residents',
+      rate: { amount: '1', everyTicks: 60 },
+    });
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.deaths],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.deaths,
+      rate: { amount: '1', everyTicks: 45 },
+    });
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.populationCheck],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.populationCheck,
+      cohortId: 'baishui-town.residents',
+      migrationPolicy: {
+        checkEveryTicks: 7,
+        admission: {
+          populationDeltaMin: 1,
+          populationDeltaMax: 3,
+          minTurnoverDaysAtLeast: 6,
+          maxDeficitPerTick: '0',
+          minimumTrustScore: 100000,
+        },
+        departure: {
+          populationDeltaMin: -2,
+          populationDeltaMax: -1,
+          maxDeficitDaysAtOrBelow: 7,
+          turnoverDaysBelow: 2,
+          minimumFearScore: 400000,
+        },
+        lowPopulation: {
+          belowCapacityPercent: 70,
+          populationDeltaMin: -2,
+          populationDeltaMax: -1,
+        },
+      },
+      gathererReplacement: {
+        afterTicks: 7,
+        minimumPopulation: '200',
+        minimumTrustScore: 100000,
+        supplyPerTick: '1',
+      },
+    });
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.searchChangqi],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.searchChangqi,
+      missingNpc: WORLD_ACTOR_REFS.changqi,
+      dueTick: 1,
+      searchRoute: [
+        WORLD_LOCATION_REFS.baishuiFerry,
+        WORLD_LOCATION_REFS.foothillPavilion,
+      ],
+      silentZoneAware: true,
+      claimsCache: false,
+    });
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.changqiTerminalDemo],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.changqiTerminalDemo,
+      demoId: CHANGQI_TERMINAL_DEMO.demoId,
+      location: WORLD_LOCATION_REFS.foothillPavilion,
+      cacheId: CHANGQI_CACHE_TEMPLATE.cacheId,
+      harvestAmount: '3',
+      populationDeaths: '1',
+      silentZoneAware: true,
+    });
+    expect(
+      BAISHUI_SCHEDULE_HANDLERS[BAISHUI_SCHEDULE_IDS.cacheChangqiDecay],
+    ).toMatchObject({
+      handlerKey: BAISHUI_SCHEDULE_HANDLER_KEYS.cacheChangqiDecay,
+      cacheId: CHANGQI_CACHE_TEMPLATE.cacheId,
+      location: WORLD_LOCATION_REFS.foothillPavilion,
+      decayAfterTicks: 5,
+      claimOrder: [
+        'player-when-present',
+        'baishui-town-populace',
+        'huangfeng',
+        'wanqiao',
+      ],
+      thirdPartyClaimOrder: [
+        WORLD_ACTOR_REFS.townPopulace,
+        WORLD_ACTOR_REFS.huangfeng,
+        WORLD_ACTOR_REFS.wanqiao,
+      ],
+      thirdPartyClaimBeforeDecayTicks: 5,
+      aheNeverClaims: true,
+      silentZoneAware: true,
+    });
+  });
+
+  it('keeps the standing gatherer inflow and Changqi harvest deterministic', () => {
+    const gatherer = BAISHUI_LIVING_ROUTINES.standingFlows.find(
+      (flow) => flow.flowId === 'routine.baishui-town.ferry-harvest',
+    );
+    expect(gatherer).toMatchObject({
+      handlerKey: BAISHUI_STANDING_FLOW_HANDLER_KEYS.townGathererInflow,
+      actor: WORLD_ACTOR_REFS.townPopulace,
+      location: WORLD_LOCATION_REFS.baishuiFerry,
+      resourceId: BAISHUI_PROVISIONAL_PROFILE.pharmacy.resourceId,
+      rate: { amount: '7', everyTicks: 1 },
+      startsAtTick: 0,
+    });
+    const changqi = BAISHUI_LIVING_ROUTINES.standingFlows.find(
+      (flow) => flow.flowId === 'routine.changqi.foothill-harvest',
+    );
+    expect(changqi).toMatchObject({
+      handlerKey: BAISHUI_STANDING_FLOW_HANDLER_KEYS.changqiHarvest,
+      actor: WORLD_ACTOR_REFS.changqi,
+      location: WORLD_LOCATION_REFS.foothillPavilion,
+      resourceId: BAISHUI_PROVISIONAL_PROFILE.pharmacy.resourceId,
+      rate: { amount: '3', everyTicks: 2 },
+      startsAtTick: 0,
+      stopsAfterNpcTerminal: WORLD_ACTOR_REFS.changqi,
+      supersededByTerminalDemoId: CHANGQI_TERMINAL_DEMO.demoId,
+    });
+  });
+
+  it('rejects silent-zone route steps, duplicate bindings and duplicate handler keys', () => {
+    const reedStep = structuredClone(BAISHUI_LIVING_ROUTINES);
+    reedStep.routes[0].steps[1].facilityRefId = BAISHUI_SILENT_ZONE_FACILITY_ID;
+    expect(() => WorldBaishuiLivingRoutinesV1Schema.parse(reedStep)).toThrow();
+
+    const misordered = structuredClone(BAISHUI_LIVING_ROUTINES);
+    misordered.routes[0].steps[1].order = 0;
+    expect(() =>
+      WorldBaishuiLivingRoutinesV1Schema.parse(misordered),
+    ).toThrow();
+
+    const duplicateSchedule = structuredClone(BAISHUI_LIVING_ROUTINES);
+    duplicateSchedule.scheduleHandlers[1].scheduleId =
+      duplicateSchedule.scheduleHandlers[0].scheduleId;
+    expect(() =>
+      WorldBaishuiLivingRoutinesV1Schema.parse(duplicateSchedule),
+    ).toThrow();
+
+    const duplicateHandler = structuredClone(BAISHUI_LIVING_ROUTINES);
+    duplicateHandler.scheduleHandlers[1].handler =
+      duplicateHandler.scheduleHandlers[0].handler;
+    expect(() =>
+      WorldBaishuiLivingRoutinesV1Schema.parse(duplicateHandler),
+    ).toThrow();
   });
 });
 
