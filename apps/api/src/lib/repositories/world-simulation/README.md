@@ -26,6 +26,7 @@ repositories are unsupported and can persist rows that the application readers r
 | Ledger account references | `WorldResourceLedgerAccountRefSchema` and canonical account keys |
 | Ledger movements and folded balances | `WorldLedgerReason` (`growth` or a transfer reason) and `WorldSimulationLedgerBalanceV1Schema` |
 | Schedule state provenance | `WorldSimulationScheduleV1Schema` (seed: no application and revision 0; executor: an applied source receipt whose `toWorldRevision` equals the persisted revision) |
+| Schedule recurrence and handler routing | `repeat_every_ticks` (null or 1..3650) and `handler_key` (`WorldStableIdSchema`) validated by `scheduleRepository`; the SQL checks mirror scalar bounds only |
 | Player discoveries | `WorldPlayerDiscoveryV1Schema` (repository-local; first write per world/player/subject wins) |
 | Player action receipts | `WorldPlayerActionV1Schema` (repository-local; request fingerprint, before/after world and entity revisions, item/amount result) |
 
@@ -46,3 +47,29 @@ Schedule provenance is an application-level invariant that SQL cannot express as
 application-created schedule must reference a stored applied receipt whose `toWorldRevision` exactly
 equals its creation revision. Both schedule writers enforce this, and `listSchedules` revalidates
 persisted rows so malformed direct-SQL rows are rejected during state assembly.
+
+## Clock and recurring schedules
+
+`wanjiedaoyou_world_simulation_worlds.clock_settled_at` is the wall-clock anchor of the last settled
+clock pass; null marks a legacy world that the runtime clock has not initialized yet.
+`clockRepository` lists due worlds and can claim them with `FOR UPDATE SKIP LOCKED`.
+`worldStateRepository.lockWorldClock` re-reads the world row under `FOR UPDATE`;
+`initializeWorldClockAnchor` sets a missing anchor without advancing time, and `advanceWorldClock`
+moves time.
+
+A clock tick is a committed world state change: `advanceWorldClock` advances `tick` by the exact
+positive step and `revision` by one, with CAS on both the expected revision and expected tick. The
+runtime must settle every due schedule, growth settlement and movement for the current tick in the
+same transaction before advancing, because a proposal or player action that observed the previous
+revision/tick is stale and must be re-proposed. The helper only writes `tick + step`, never an
+absolute tick, so time cannot move backwards.
+
+`repeat_every_ticks` is null for one-shot schedules and a positive tick count (1..3650) for recurring
+ones. `handler_key` is a nullable stable identifier used for deterministic runtime routing. Both
+fields are creation-time identity in `insertScheduleIfAbsent`; legacy seed rows with null values keep
+working as one-shot schedules. `completeRecurringSchedule` completes one occurrence atomically by
+moving `due_tick` to `previous due_tick + repeat_every_ticks`, resetting the row to pending and
+clearing the lease, while `claimedBy`/`leaseToken` fencing makes a retried completion a no-op.
+Creation provenance (`source_application_id`, `source_world_revision`) is immutable across
+rescheduling so `listSchedules` keeps validating the original receipt chain. One-shot rows use
+`completeSchedule`.

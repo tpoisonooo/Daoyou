@@ -23,10 +23,12 @@ import {
   asc,
   eq,
   inArray,
+  isNotNull,
   isNull,
   lte,
   lt,
   or,
+  sql,
 } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -46,6 +48,8 @@ export interface WorldScheduleInput {
   worldId: string;
   scheduleId: string;
   dueTick: number;
+  repeatEveryTicks?: number;
+  handlerKey?: string;
   actor: WorldActorRef;
   intent: WorldTransitionIntent;
   sourceApplicationId?: string;
@@ -56,6 +60,8 @@ export interface WorldScheduleRow {
   worldId: string;
   scheduleId: string;
   dueTick: number;
+  repeatEveryTicks: number | null;
+  handlerKey: string | null;
   actor: WorldActorRef;
   intent: WorldTransitionIntent;
   status: 'pending' | 'claimed' | 'completed' | 'cancelled';
@@ -76,11 +82,22 @@ export interface ClaimedWorldSchedule {
 
 type ScheduleRow = typeof worldSimulationSchedules.$inferSelect;
 
+const ScheduleRepeatEveryTicksSchema = z.number().int().min(1).max(3650);
+const ScheduleHandlerKeySchema = WorldStableIdSchema;
+
 function toSchedule(row: ScheduleRow): WorldScheduleRow {
   return {
     worldId: row.worldId,
     scheduleId: row.scheduleId,
     dueTick: worldTickFromDb(row.dueTick),
+    repeatEveryTicks:
+      row.repeatEveryTicks === null
+        ? null
+        : ScheduleRepeatEveryTicksSchema.parse(row.repeatEveryTicks),
+    handlerKey:
+      row.handlerKey === null
+        ? null
+        : ScheduleHandlerKeySchema.parse(row.handlerKey),
     actor: WorldActorRefSchema.parse(row.actor),
     intent: WorldTransitionIntentSchema.parse(row.intent),
     status: row.status,
@@ -340,6 +357,14 @@ export async function insertScheduleIfAbsent(
   WorldWorldIdSchema.parse(input.worldId);
   WorldStableIdSchema.parse(input.scheduleId);
   const dueTick = WorldTickSchema.parse(input.dueTick);
+  const repeatEveryTicks =
+    input.repeatEveryTicks === undefined
+      ? null
+      : ScheduleRepeatEveryTicksSchema.parse(input.repeatEveryTicks);
+  const handlerKey =
+    input.handlerKey === undefined
+      ? null
+      : ScheduleHandlerKeySchema.parse(input.handlerKey);
   const actor = WorldActorRefSchema.parse(input.actor);
   const intent = WorldTransitionIntentSchema.parse(input.intent);
   const provenance = await resolveScheduleProvenance(executor, input);
@@ -350,6 +375,8 @@ export async function insertScheduleIfAbsent(
       worldId: input.worldId,
       scheduleId: input.scheduleId,
       dueTick: worldTickToDb(dueTick),
+      repeatEveryTicks,
+      handlerKey,
       actorKind: actor.kind,
       actorId: actor.id,
       actorKey,
@@ -373,6 +400,8 @@ export async function insertScheduleIfAbsent(
   }
   if (
     existing.dueTick !== dueTick ||
+    existing.repeatEveryTicks !== repeatEveryTicks ||
+    existing.handlerKey !== handlerKey ||
     worldActorKeyOf(existing.actor) !== actorKey ||
     canonicalizeWorldSimulationJson(existing.intent) !==
       canonicalizeWorldSimulationJson(intent) ||
@@ -527,6 +556,54 @@ export async function completeSchedule(
         eq(worldSimulationSchedules.status, 'claimed'),
         eq(worldSimulationSchedules.claimedBy, input.claimedBy),
         eq(worldSimulationSchedules.leaseToken, input.leaseToken),
+      ),
+    )
+    .returning();
+  return row ? toSchedule(row) : null;
+}
+
+/**
+ * Complete one recurring occurrence by advancing the same row to its next due
+ * tick (`previous dueTick + repeatEveryTicks`), resetting it to pending and
+ * clearing the lease. Lease token/owner fencing makes a retried completion a
+ * no-op instead of skipping an extra occurrence. Creation provenance columns
+ * stay untouched so seed/application readers keep validating the same receipt
+ * chain. One-shot schedules (null repeatEveryTicks) never match.
+ *
+ * Pending rows must have completed_at NULL, so the occurrence completion time
+ * only stamps updated_at; the next pending row is the durable continuation.
+ */
+export async function completeRecurringSchedule(
+  tx: DbTransaction,
+  input: {
+    worldId: string;
+    scheduleId: string;
+    claimedBy: string;
+    leaseToken: string;
+    completedAt?: Date;
+  },
+): Promise<WorldScheduleRow | null> {
+  const completedAt = input.completedAt ?? new Date();
+  const [row] = await tx
+    .update(worldSimulationSchedules)
+    .set({
+      dueTick: sql`${worldSimulationSchedules.dueTick} + ${worldSimulationSchedules.repeatEveryTicks}`,
+      status: 'pending',
+      claimedBy: null,
+      claimedAt: null,
+      leaseUntil: null,
+      leaseToken: null,
+      completedAt: null,
+      updatedAt: completedAt,
+    })
+    .where(
+      and(
+        eq(worldSimulationSchedules.worldId, input.worldId),
+        eq(worldSimulationSchedules.scheduleId, input.scheduleId),
+        eq(worldSimulationSchedules.status, 'claimed'),
+        eq(worldSimulationSchedules.claimedBy, input.claimedBy),
+        eq(worldSimulationSchedules.leaseToken, input.leaseToken),
+        isNotNull(worldSimulationSchedules.repeatEveryTicks),
       ),
     )
     .returning();

@@ -1,0 +1,5 @@
+ALTER TABLE "wanjiedaoyou_world_simulation_schedules" ADD COLUMN "repeat_every_ticks" integer;--> statement-breakpoint
+ALTER TABLE "wanjiedaoyou_world_simulation_schedules" ADD COLUMN "handler_key" text;--> statement-breakpoint
+ALTER TABLE "wanjiedaoyou_world_simulation_worlds" ADD COLUMN "clock_settled_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "wanjiedaoyou_world_simulation_schedules" ADD CONSTRAINT "world_simulation_schedule_repeat_valid" CHECK ("wanjiedaoyou_world_simulation_schedules"."repeat_every_ticks" IS NULL OR ("wanjiedaoyou_world_simulation_schedules"."repeat_every_ticks" >= 1 AND "wanjiedaoyou_world_simulation_schedules"."repeat_every_ticks" <= 3650));--> statement-breakpoint
+ALTER TABLE "wanjiedaoyou_world_simulation_schedules" ADD CONSTRAINT "world_simulation_schedule_handler_key_valid" CHECK ("wanjiedaoyou_world_simulation_schedules"."handler_key" IS NULL OR "wanjiedaoyou_world_simulation_schedules"."handler_key" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$');
