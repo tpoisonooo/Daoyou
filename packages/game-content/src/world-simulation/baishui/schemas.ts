@@ -33,6 +33,7 @@ import {
   sameWorldLocation,
 } from '@daoyou/game-domain/world-simulation';
 import { z } from 'zod';
+import { BAISHUI_SILENT_ZONE_FACILITY_ID } from './ids.js';
 
 export const WORLD_SEED_PROVENANCE_VALUES = [
   'source',
@@ -633,6 +634,13 @@ export const WorldProvisionalHerbPolicyV1Schema = z
     }
   });
 
+export const WorldProvisionalGathererReplacementV1Schema = z.strictObject({
+  afterTicks: z.number().int().min(1).max(365),
+  minimumPopulation: WorldAmountSchema,
+  minimumTrustScore: z.number().int().min(0).max(WORLD_RELATION_SCORE_MAX),
+  supplyPerTick: WorldMutationAmountSchema,
+});
+
 export const WorldProvisionalPopulationPolicyV1Schema = z.strictObject({
   version: z.literal(1),
   worldMaxAmount: WorldAmountSchema,
@@ -652,12 +660,7 @@ export const WorldProvisionalPopulationPolicyV1Schema = z.strictObject({
   crisisDepartures: WorldMutationDeltaSchema,
   crisisDeaths: WorldMutationDeltaSchema,
   gathererTerminalRoleDelta: z.number().int().min(-64).max(0),
-  gathererReplacement: z.strictObject({
-    afterTicks: z.number().int().min(1).max(365),
-    minimumPopulation: WorldAmountSchema,
-    minimumTrustScore: z.number().int().min(0).max(WORLD_RELATION_SCORE_MAX),
-    supplyPerTick: WorldMutationAmountSchema,
-  }),
+  gathererReplacement: WorldProvisionalGathererReplacementV1Schema,
 });
 
 export const WorldProvisionalDeficitScenarioV1Schema = z.strictObject({
@@ -727,23 +730,22 @@ export const WorldProvisionalSchedulePolicyV1Schema = z.strictObject({
   cacheDecay: z.strictObject({ dueTick: WorldTickSchema }),
 });
 
+export const WORLD_CACHE_CLAIMANT_VALUES = [
+  'player-when-present',
+  'baishui-town-populace',
+  'huangfeng',
+  'wanqiao',
+] as const;
+
+export const WorldCacheClaimantV1Schema = z.enum(WORLD_CACHE_CLAIMANT_VALUES);
+
 export const WorldProvisionalCachePolicyV1Schema = z.strictObject({
   version: z.literal(1),
   decayAfterTicks: z.number().int().min(1).max(365),
   herbQuantity: WorldPositiveAmountSchema,
   tallyQuantity: WorldPositiveAmountSchema,
   knifeQuantity: WorldPositiveAmountSchema,
-  claimOrder: z
-    .array(
-      z.enum([
-        'player-when-present',
-        'baishui-town-populace',
-        'huangfeng',
-        'wanqiao',
-      ]),
-    )
-    .min(1)
-    .max(8),
+  claimOrder: z.array(WorldCacheClaimantV1Schema).min(1).max(8),
   aheNeverClaims: z.literal(true),
   backpackRequired: z.literal(true),
 });
@@ -1011,6 +1013,349 @@ export const WorldScheduleSeedV1Schema = z
     }
   });
 
+export const WorldBaishuiLivingRouteStepV1Schema = z.strictObject({
+  version: z.literal(1),
+  stepId: WorldStableIdSchema,
+  order: z.number().int().min(0).max(31),
+  location: WorldAreaLocationRefSchema,
+  facilityRefId: WorldStableIdSchema.optional(),
+  activityKey: WorldStableIdSchema,
+  visibleEvidence: WorldSeedStatementV1Schema,
+});
+
+export const WorldBaishuiLivingRouteV1Schema = z
+  .strictObject({
+    version: z.literal(1),
+    routeId: WorldStableIdSchema,
+    actor: WorldSeedSubjectActorRefSchema,
+    summary: WorldSeedStatementV1Schema,
+    storyEncounterPrecedence: z.boolean(),
+    silentZoneAware: z.literal(true),
+    forbiddenFacilityIds: z.array(WorldStableIdSchema).min(1).max(8),
+    steps: z.array(WorldBaishuiLivingRouteStepV1Schema).min(2).max(16),
+  })
+  .superRefine((route, ctx) => {
+    if (!route.forbiddenFacilityIds.includes(BAISHUI_SILENT_ZONE_FACILITY_ID)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Living routes must name the silent reed-berth as forbidden',
+        path: ['forbiddenFacilityIds'],
+      });
+    }
+    if (
+      route.forbiddenFacilityIds.length !==
+      new Set(route.forbiddenFacilityIds).size
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Forbidden facility ids must be unique',
+        path: ['forbiddenFacilityIds'],
+      });
+    }
+    const stepIds = new Set<string>();
+    route.steps.forEach((step, index) => {
+      if (step.order !== index) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Route steps must be ordered from zero without gaps',
+          path: ['steps', index, 'order'],
+        });
+      }
+      if (stepIds.has(step.stepId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Route step ids must be unique',
+          path: ['steps', index, 'stepId'],
+        });
+      }
+      stepIds.add(step.stepId);
+      if (
+        step.facilityRefId &&
+        route.forbiddenFacilityIds.includes(step.facilityRefId)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'A route step cannot enter a forbidden facility',
+          path: ['steps', index, 'facilityRefId'],
+        });
+      }
+      if (route.forbiddenFacilityIds.includes(step.location.placeId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'A route step cannot target a forbidden place',
+          path: ['steps', index, 'location', 'placeId'],
+        });
+      }
+    });
+  });
+
+export const WorldBaishuiLivingStandingFlowV1Schema = z
+  .strictObject({
+    version: z.literal(1),
+    flowId: WorldStableIdSchema,
+    handlerKey: WorldStableIdSchema,
+    actor: WorldSeedSubjectActorRefSchema,
+    location: WorldAreaLocationRefSchema,
+    resourceId: WorldResourceIdSchema,
+    rate: WorldProvisionalRateV1Schema,
+    startsAtTick: WorldTickSchema,
+    stopsAfterNpcTerminal: WorldNpcActorRefSchema.optional(),
+    supersededByTerminalDemoId: WorldStableIdSchema.optional(),
+    note: WorldSeedStatementV1Schema,
+  })
+  .superRefine((flow, ctx) => {
+    if (
+      Boolean(flow.stopsAfterNpcTerminal) !==
+      Boolean(flow.supersededByTerminalDemoId)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'A terminal-stopped flow requires its superseding terminal demo',
+        path: ['supersededByTerminalDemoId'],
+      });
+    }
+  });
+
+const WorldAheDailyFerryHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('ahe.daily-ferry'),
+  routeId: WorldStableIdSchema,
+  storyEncounterPrecedence: z.literal(true),
+  silentZoneAware: z.literal(true),
+  claimsCaches: z.literal(false),
+});
+
+const WorldTownDawnFerryHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('baishui-town.dawn-ferry'),
+  from: WorldAreaLocationRefSchema,
+  to: WorldAreaLocationRefSchema,
+  deferDuringStoryWindow: z.literal(true),
+  permanentStopAllowed: z.literal(false),
+  silentZoneAware: z.literal(true),
+});
+
+const WorldHuangfengPatrolFoothillHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('huangfeng.patrol.foothill'),
+  routeId: WorldStableIdSchema,
+  patrolLeg: z.literal('foothill'),
+  announceWithHorn: z.literal(true),
+  silentZoneAware: z.literal(true),
+});
+
+const WorldHuangfengPatrolFerryHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('huangfeng.patrol.ferry'),
+  routeId: WorldStableIdSchema,
+  patrolLeg: z.literal('ferry'),
+  announceWithHorn: z.literal(true),
+  silentZoneAware: z.literal(true),
+});
+
+const WorldWanqiaoHerbOrderHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('wanqiao.herb-order'),
+  destination: WorldAreaLocationRefSchema,
+  resourceId: WorldResourceIdSchema,
+  orderAmount: WorldPositiveAmountSchema,
+  orderEveryTicks: z.number().int().min(1).max(3650),
+  overdueTicks: z.number().int().min(0).max(365),
+  priority: z.literal('residents-first'),
+  ledger: z.literal('external-account'),
+});
+
+const WorldPharmacyConsumptionHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('baishui-town.pharmacy-consumption'),
+  location: WorldAreaLocationRefSchema,
+  resourceId: WorldResourceIdSchema,
+  residentConsumptionPerTick: WorldPositiveAmountSchema,
+  spoilagePerTick: WorldPositiveAmountSchema,
+  priority: z.literal('residents-first'),
+  ledger: z.literal('location-stock'),
+});
+
+const WorldHuangfengDrugTaxHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('huangfeng.drug-tax'),
+  location: WorldAreaLocationRefSchema,
+  resourceId: WorldResourceIdSchema,
+  taxPerTick: WorldPositiveAmountSchema,
+  taxPercentOfHarvest: z.number().int().min(0).max(100),
+  destination: z.literal('external-account'),
+});
+
+const WorldPopulationCheckHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('baishui-town.population-check'),
+  cohortId: WorldStableIdSchema,
+  migrationPolicy: WorldProvisionalMigrationPolicyV1Schema,
+  gathererReplacement: WorldProvisionalGathererReplacementV1Schema,
+});
+
+const WorldTownBirthsHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('baishui-town.births'),
+  cohortId: WorldStableIdSchema,
+  rate: WorldProvisionalRateV1Schema,
+});
+
+const WorldTownDeathsHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('baishui-town.deaths'),
+  cohortId: WorldStableIdSchema,
+  rate: WorldProvisionalRateV1Schema,
+});
+
+const WorldSearchChangqiHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('baishui-town.search-changqi'),
+  missingNpc: WorldNpcActorRefSchema,
+  dueTick: WorldTickSchema,
+  searchRoute: z.array(WorldAreaLocationRefSchema).min(1).max(4),
+  witnessRefs: z.array(WorldKnowledgeRefSchema).min(1).max(8),
+  silentZoneAware: z.literal(true),
+  claimsCache: z.literal(false),
+});
+
+const WorldChangqiTerminalDemoHandlerV1Schema = z.strictObject({
+  handlerKey: z.literal('changqi.terminal-demo'),
+  demoId: WorldStableIdSchema,
+  location: WorldAreaLocationRefSchema,
+  cacheId: WorldStableIdSchema,
+  harvestAmount: WorldPositiveAmountSchema,
+  populationDeaths: WorldMutationDeltaSchema,
+  silentZoneAware: z.literal(true),
+});
+
+const WorldChangqiCacheDecayHandlerV1Schema = z
+  .strictObject({
+    handlerKey: z.literal('cache.changqi.decay'),
+    cacheId: WorldStableIdSchema,
+    location: WorldAreaLocationRefSchema,
+    decayAfterTicks: z.number().int().min(1).max(365),
+    claimOrder: z.array(WorldCacheClaimantV1Schema).min(1).max(8),
+    thirdPartyClaimOrder: z.array(WorldSeedSubjectActorRefSchema).min(1).max(4),
+    thirdPartyClaimBeforeDecayTicks: z.number().int().min(1).max(365),
+    aheNeverClaims: z.literal(true),
+    silentZoneAware: z.literal(true),
+  })
+  .superRefine((handler, ctx) => {
+    if (handler.thirdPartyClaimBeforeDecayTicks > handler.decayAfterTicks) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Third-party claims must happen before the cache decays',
+        path: ['thirdPartyClaimBeforeDecayTicks'],
+      });
+    }
+    if (
+      handler.thirdPartyClaimOrder.some(
+        (actor) => actor.kind === 'npc' && actor.id === 'ahe',
+      )
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Ahe must never join a cache claim order',
+        path: ['thirdPartyClaimOrder'],
+      });
+    }
+  });
+
+export const WorldBaishuiScheduleHandlerV1Schema = z.discriminatedUnion(
+  'handlerKey',
+  [
+    WorldAheDailyFerryHandlerV1Schema,
+    WorldTownDawnFerryHandlerV1Schema,
+    WorldHuangfengPatrolFoothillHandlerV1Schema,
+    WorldHuangfengPatrolFerryHandlerV1Schema,
+    WorldWanqiaoHerbOrderHandlerV1Schema,
+    WorldPharmacyConsumptionHandlerV1Schema,
+    WorldHuangfengDrugTaxHandlerV1Schema,
+    WorldPopulationCheckHandlerV1Schema,
+    WorldTownBirthsHandlerV1Schema,
+    WorldTownDeathsHandlerV1Schema,
+    WorldSearchChangqiHandlerV1Schema,
+    WorldChangqiTerminalDemoHandlerV1Schema,
+    WorldChangqiCacheDecayHandlerV1Schema,
+  ],
+);
+
+export const WorldBaishuiScheduleHandlerBindingV1Schema = z.strictObject({
+  version: z.literal(1),
+  scheduleId: WorldStableIdSchema,
+  handler: WorldBaishuiScheduleHandlerV1Schema,
+});
+
+export const WorldBaishuiLivingRoutinesV1Schema = z
+  .strictObject({
+    version: z.literal(1),
+    worldId: WorldWorldIdSchema,
+    provenance: WorldSeedProvenanceSchema,
+    sourceRefs: z.array(WorldKnowledgeRefSchema).min(1).max(32),
+    routes: z.array(WorldBaishuiLivingRouteV1Schema).min(1).max(8),
+    standingFlows: z
+      .array(WorldBaishuiLivingStandingFlowV1Schema)
+      .min(1)
+      .max(8),
+    scheduleHandlers: z
+      .array(WorldBaishuiScheduleHandlerBindingV1Schema)
+      .min(1)
+      .max(64),
+  })
+  .superRefine((routines, ctx) => {
+    if (routines.provenance === 'source' && routines.sourceRefs.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Sourced living routines require a source reference',
+        path: ['sourceRefs'],
+      });
+    }
+    const routeIds = new Set<string>();
+    routines.routes.forEach((route, index) => {
+      if (routeIds.has(route.routeId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Living route ids must be unique',
+          path: ['routes', index, 'routeId'],
+        });
+      }
+      routeIds.add(route.routeId);
+    });
+    const flowIds = new Set<string>();
+    routines.standingFlows.forEach((flow, index) => {
+      if (flowIds.has(flow.flowId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Standing flow ids must be unique',
+          path: ['standingFlows', index, 'flowId'],
+        });
+      }
+      flowIds.add(flow.flowId);
+    });
+    const scheduleIds = new Set<string>();
+    const handlerKeys = new Set<string>();
+    routines.scheduleHandlers.forEach((binding, index) => {
+      if (scheduleIds.has(binding.scheduleId)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Every schedule id may bind only one handler',
+          path: ['scheduleHandlers', index, 'scheduleId'],
+        });
+      }
+      scheduleIds.add(binding.scheduleId);
+      const handlerKey = binding.handler.handlerKey;
+      if (handlerKeys.has(handlerKey)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Handler keys must be unique within the living profile',
+          path: ['scheduleHandlers', index, 'handler', 'handlerKey'],
+        });
+      }
+      handlerKeys.add(handlerKey);
+      if (
+        'routeId' in binding.handler &&
+        !routeIds.has(binding.handler.routeId)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'A handler must reference a seeded living route',
+          path: ['scheduleHandlers', index, 'handler', 'routeId'],
+        });
+      }
+    });
+  });
+
 export const WorldNpcRelatedContentRefV1Schema = z.strictObject({
   kind: z.enum(['location', 'facility', 'npc', 'passage', 'story', 'asset']),
   refId: WorldStableIdSchema,
@@ -1265,6 +1610,25 @@ export type WorldItemSeedV1 = z.infer<typeof WorldItemSeedV1Schema>;
 export type WorldCacheTemplateV1 = z.infer<typeof WorldCacheTemplateV1Schema>;
 export type WorldTerminalDemoV1 = z.infer<typeof WorldTerminalDemoV1Schema>;
 export type WorldScheduleSeedV1 = z.infer<typeof WorldScheduleSeedV1Schema>;
+export type WorldBaishuiLivingRouteStepV1 = z.infer<
+  typeof WorldBaishuiLivingRouteStepV1Schema
+>;
+export type WorldBaishuiLivingRouteV1 = z.infer<
+  typeof WorldBaishuiLivingRouteV1Schema
+>;
+export type WorldBaishuiLivingStandingFlowV1 = z.infer<
+  typeof WorldBaishuiLivingStandingFlowV1Schema
+>;
+export type WorldBaishuiScheduleHandlerV1 = z.infer<
+  typeof WorldBaishuiScheduleHandlerV1Schema
+>;
+export type WorldBaishuiScheduleHandlerBindingV1 = z.infer<
+  typeof WorldBaishuiScheduleHandlerBindingV1Schema
+>;
+export type WorldBaishuiLivingRoutinesV1 = z.infer<
+  typeof WorldBaishuiLivingRoutinesV1Schema
+>;
+export type WorldCacheClaimantV1 = z.infer<typeof WorldCacheClaimantV1Schema>;
 export type WorldNpcRelatedContentRefV1 = z.infer<
   typeof WorldNpcRelatedContentRefV1Schema
 >;
@@ -1297,6 +1661,9 @@ export type WorldProvisionalHerbPolicyV1 = z.infer<
 >;
 export type WorldProvisionalMigrationPolicyV1 = z.infer<
   typeof WorldProvisionalMigrationPolicyV1Schema
+>;
+export type WorldProvisionalGathererReplacementV1 = z.infer<
+  typeof WorldProvisionalGathererReplacementV1Schema
 >;
 export type WorldProvisionalPopulationPolicyV1 = z.infer<
   typeof WorldProvisionalPopulationPolicyV1Schema

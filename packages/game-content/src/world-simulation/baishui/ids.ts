@@ -58,3 +58,20 @@ export const BAISHUI_SEED_IDS = {
 export const BAISHUI_TERMINAL_DEMO_ID = 'demo.changqi.foothill-slope' as const;
 export const BAISHUI_STORY_GUARD_ID = 'story.protected.baishui-v1' as const;
 export const BAISHUI_SILENT_ZONE_ID = 'silent-zone.reed-berth' as const;
+export const BAISHUI_SILENT_ZONE_FACILITY_ID = 'reed-berth' as const;
+
+export const BAISHUI_SCHEDULE_IDS = {
+  aheDailyFerry: 'schedule.ahe.daily-ferry',
+  townDawnFerry: 'schedule.baishui-town.dawn-ferry',
+  huangfengPatrolFoothill: 'schedule.huangfeng.patrol.foothill',
+  huangfengPatrolFerry: 'schedule.huangfeng.patrol.ferry',
+  wanqiaoHerbOrder: 'schedule.wanqiao.herb-order',
+  pharmacyConsumption: 'schedule.baishui-town.pharmacy-consumption',
+  huangfengDrugTax: 'schedule.huangfeng.drug-tax',
+  populationCheck: 'schedule.baishui-town.population-check',
+  births: 'schedule.baishui-town.births',
+  deaths: 'schedule.baishui-town.deaths',
+  searchChangqi: 'schedule.baishui-town.search-changqi',
+  changqiTerminalDemo: 'schedule.changqi.terminal-demo',
+  cacheChangqiDecay: 'schedule.cache.changqi.decay',
+} as const;
