@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   WORLD_FACT_KINDS,
   WorldFactV1Schema,
+  WorldNpcMovedFactSchema,
   type WorldFactV1,
 } from './facts.js';
 
@@ -38,6 +39,14 @@ const items = [
   { itemId: 'story.herb.ningxi-root', quantity: '3' },
   { itemId: 'world.item.pharmacy-tally', quantity: '1' },
 ];
+const movedFact = {
+  kind: 'npc.moved',
+  npc,
+  fromLocation: ferry,
+  toLocation: foothill,
+  reason: 'patrol-route',
+  evidenceRefs: [evidenceRef],
+} satisfies WorldFactV1;
 
 const validFacts: WorldFactV1[] = [
   {
@@ -88,6 +97,7 @@ const validFacts: WorldFactV1[] = [
     cause: 'patrol-disturbance-slope-fall',
     evidenceRefs: [evidenceRef],
   },
+  movedFact,
   {
     kind: 'relation.updated',
     npc,
@@ -118,10 +128,41 @@ describe('world facts', () => {
     expect(parsed.find((fact) => fact.kind === 'cache.decayed')).toEqual(
       validFacts[5],
     );
+    expect(parsed.find((fact) => fact.kind === 'npc.moved')).toEqual(movedFact);
+    expect(WorldNpcMovedFactSchema.parse(movedFact)).toEqual(movedFact);
   });
 
-  it('rejects malformed terminal and decay facts', () => {
+  it('rejects malformed movement, terminal and decay facts', () => {
     const invalid = [
+      { ...movedFact, toLocation: ferry },
+      {
+        ...movedFact,
+        toLocation: {
+          kind: 'area',
+          placeId: ferry.placeId,
+          areaId: ferry.areaId,
+        },
+      },
+      { ...movedFact, npc: { kind: 'faction', id: 'wanqiao' } },
+      {
+        ...movedFact,
+        fromLocation: { kind: 'node', nodeId: 'node.baishui-ferry', x: 1 },
+      },
+      { ...movedFact, reason: '' },
+      { ...movedFact, reason: 'patrol route' },
+      { ...movedFact, evidenceRefs: [] },
+      {
+        ...movedFact,
+        evidenceRefs: Array.from({ length: 17 }, (_, index) => ({
+          source: 'observation',
+          refId: `obs.patrol.${index}`,
+        })),
+      },
+      { ...movedFact, evidenceRefs: [{ source: 'sql', refId: 'x' }] },
+      { ...movedFact, extra: true },
+      { ...movedFact, kind: 'npc.teleport' },
+      { ...movedFact, kind: 'npc.terminated' },
+      { kind: 'npc.moved', npc, fromLocation: ferry },
       { ...validFacts[6], evidenceRefs: [] },
       { ...validFacts[6], fromStatus: 'dead' },
       { ...validFacts[6], toStatus: 'missing' },

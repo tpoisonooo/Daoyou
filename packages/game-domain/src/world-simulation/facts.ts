@@ -16,6 +16,7 @@ import {
   WorldRevisionSchema,
   WorldStableIdSchema,
   WorldTickSchema,
+  sameWorldLocation,
 } from './identity.js';
 import { WorldPopulationCohortRefSchema } from './populations.js';
 import { WORLD_STOCK_TRANSFER_REASONS } from './program.js';
@@ -32,6 +33,7 @@ export const WORLD_FACT_KINDS = [
   'cache.created',
   'cache.claimed',
   'cache.decayed',
+  'npc.moved',
   'npc.terminated',
   'relation.updated',
   'doctrine.revised',
@@ -102,6 +104,25 @@ export const WorldCacheDecayedFactSchema = z.strictObject({
   reason: z.enum(WORLD_CACHE_DECAY_REASONS),
 });
 
+export const WorldNpcMovedFactSchema = z
+  .strictObject({
+    kind: z.literal('npc.moved'),
+    npc: WorldNpcActorRefSchema,
+    fromLocation: WorldLocationRefSchema,
+    toLocation: WorldLocationRefSchema,
+    reason: WorldStableIdSchema,
+    evidenceRefs: z.array(WorldKnowledgeRefSchema).min(1).max(16),
+  })
+  .superRefine((move, ctx) => {
+    if (sameWorldLocation(move.fromLocation, move.toLocation)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'An NPC move requires distinct locations',
+        path: ['toLocation'],
+      });
+    }
+  });
+
 export const WorldNpcTerminatedFactSchema = z.strictObject({
   kind: z.literal('npc.terminated'),
   npc: WorldNpcActorRefSchema,
@@ -138,6 +159,7 @@ export const WorldFactV1Schema = z.discriminatedUnion('kind', [
   WorldCacheCreatedFactSchema,
   WorldCacheClaimedFactSchema,
   WorldCacheDecayedFactSchema,
+  WorldNpcMovedFactSchema,
   WorldNpcTerminatedFactSchema,
   WorldRelationUpdatedFactSchema,
   WorldDoctrineRevisedFactSchema,

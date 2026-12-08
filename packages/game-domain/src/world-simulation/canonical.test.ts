@@ -71,6 +71,50 @@ const programB = {
   version: 1,
 } satisfies WorldMutationProgramV1;
 
+const moveProgramA = {
+  version: 1,
+  kind: 'world.mutation.program',
+  ops: [
+    {
+      op: 'npc.move',
+      npc: { kind: 'npc', id: 'ahe' },
+      expectedRevision: 7,
+      fromLocation: {
+        kind: 'area',
+        areaId: 'TN_YUE_01',
+        placeId: 'foothill-pavilion',
+      },
+      toLocation: { kind: 'node', nodeId: 'node.baishui-ferry' },
+      reason: 'morning-ferry-route',
+      evidenceRefs: [
+        { source: 'content', refId: 'schedule.ahe.morning-ferry' },
+      ],
+    },
+  ],
+} satisfies WorldMutationProgramV1;
+
+const moveProgramB = {
+  kind: 'world.mutation.program',
+  ops: [
+    {
+      toLocation: { nodeId: 'node.baishui-ferry', kind: 'node' },
+      reason: 'morning-ferry-route',
+      op: 'npc.move',
+      npc: { id: 'ahe', kind: 'npc' },
+      fromLocation: {
+        placeId: 'foothill-pavilion',
+        kind: 'area',
+        areaId: 'TN_YUE_01',
+      },
+      expectedRevision: 7,
+      evidenceRefs: [
+        { refId: 'schedule.ahe.morning-ferry', source: 'content' },
+      ],
+    },
+  ],
+  version: 1,
+} satisfies WorldMutationProgramV1;
+
 describe('canonical world simulation JSON', () => {
   it('sorts object keys so property insertion order cannot change the hash input', () => {
     expect(worldMutationProgramHashInput(programA)).toBe(
@@ -97,6 +141,45 @@ describe('canonical world simulation JSON', () => {
       '"amount":"999999999999999"',
     );
     expect(worldMutationProgramsEqual(programA, reordered)).toBe(false);
+  });
+
+  it('canonicalizes NPC movement without changing existing program hashes', () => {
+    const expected =
+      '{"kind":"world.mutation.program","ops":[{"evidenceRefs":[{"refId":"schedule.ahe.morning-ferry","source":"content"}],"expectedRevision":7,"fromLocation":{"areaId":"TN_YUE_01","kind":"area","placeId":"foothill-pavilion"},"npc":{"id":"ahe","kind":"npc"},"op":"npc.move","reason":"morning-ferry-route","toLocation":{"kind":"node","nodeId":"node.baishui-ferry"}}],"version":1}';
+    expect(worldMutationProgramHashInput(moveProgramA)).toBe(expected);
+    expect(worldMutationProgramHashInput(moveProgramB)).toBe(expected);
+    expect(worldMutationProgramsEqual(moveProgramA, moveProgramB)).toBe(true);
+    expect(
+      worldMutationProgramHashInput({
+        version: 1,
+        kind: 'world.mutation.program',
+        ops: [{ op: 'assert.worldRevision', expectedRevision: 3 }],
+      }),
+    ).toBe(
+      '{"kind":"world.mutation.program","ops":[{"expectedRevision":3,"op":"assert.worldRevision"}],"version":1}',
+    );
+    const reversed = {
+      ...moveProgramA,
+      ops: [
+        {
+          ...moveProgramA.ops[0],
+          fromLocation: moveProgramA.ops[0].toLocation,
+          toLocation: moveProgramA.ops[0].fromLocation,
+        },
+      ],
+    };
+    expect(worldMutationProgramHashInput(reversed)).not.toBe(expected);
+    expect(() =>
+      worldMutationProgramHashInput({
+        ...moveProgramA,
+        ops: [
+          {
+            ...moveProgramA.ops[0],
+            toLocation: moveProgramA.ops[0].fromLocation,
+          },
+        ],
+      }),
+    ).toThrow();
   });
 
   it('rejects unknown program fields instead of hashing them', () => {
