@@ -27,8 +27,18 @@ export type {
   WorldSimulationCatalogV1,
   WorldStoryProtectionV1,
 } from '../world-simulation/catalog.js';
-export { settleWorldStockGrowth } from '../world-simulation/growth.js';
+export {
+  resolveWorldStockGrowthMode,
+  settleWorldStockGrowth,
+  settleWorldStockGrowthWithModes,
+  worldStockGrowthMode,
+} from '../world-simulation/growth.js';
 export type {
+  WorldStockGrowthMode,
+  WorldStockGrowthModePolicyV1,
+  WorldStockGrowthModeResolution,
+  WorldStockGrowthModeSettlement,
+  WorldStockGrowthModeSettlementResult,
   WorldStockGrowthSettlement,
   WorldStockGrowthSettlementResult,
 } from '../world-simulation/growth.js';
