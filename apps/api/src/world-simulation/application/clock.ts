@@ -41,13 +41,15 @@ import {
   getSchedule,
   type ClaimedWorldSchedule,
 } from '@server/lib/repositories/world-simulation/scheduleRepository.js';
+import {
+  claimDueWorldClocks,
+  listDueWorldClocks,
+} from '@server/lib/repositories/world-simulation/clockRepository.js';
 import { getApplicationReceipt } from '@server/lib/repositories/world-simulation/transitionReceiptRepository.js';
 import {
   advanceWorldClock,
-  claimDueWorldClocks,
   getWorldClock,
   initializeWorldClockAnchor,
-  listDueWorldClocks,
 } from '@server/lib/repositories/world-simulation/worldStateRepository.js';
 import { and, asc, eq, lt, notExists, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
