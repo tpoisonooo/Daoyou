@@ -3079,6 +3079,9 @@ export const worldSimulationWorlds = pgTable(
     worldId: text('world_id').primaryKey(),
     revision: bigint('revision', { mode: 'bigint' }).notNull(),
     tick: bigint('tick', { mode: 'bigint' }).notNull(),
+    // Wall-clock anchor of the last settled clock pass. Null means a legacy
+    // world that has not been initialized by the runtime clock yet.
+    clockSettledAt: timestamp('clock_settled_at', { withTimezone: true }),
     seedVersion: integer('seed_version').notNull(),
     seedHash: text('seed_hash').notNull(),
     modelVersion: integer('model_version').notNull().default(1),
@@ -4020,6 +4023,9 @@ export const worldSimulationSchedules = pgTable(
       .references(() => worldSimulationWorlds.worldId, { onDelete: 'restrict' }),
     scheduleId: text('schedule_id').notNull(),
     dueTick: bigint('due_tick', { mode: 'bigint' }).notNull(),
+    // Null means a one-shot schedule; positive values reschedule the next
+    // occurrence by that many ticks after the previous due tick.
+    repeatEveryTicks: integer('repeat_every_ticks'),
     actorKind: text('actor_kind')
       .$type<'faction' | 'npc' | 'aggregate' | 'player' | 'world'>()
       .notNull(),
@@ -4027,6 +4033,9 @@ export const worldSimulationSchedules = pgTable(
     actorKey: text('actor_key').notNull(),
     actor: jsonb('actor').$type<WorldActorRef>().notNull(),
     intent: jsonb('intent').$type<WorldTransitionIntent>().notNull(),
+    // Stable deterministic handler routing key for runtime schedule execution.
+    // Null is valid for legacy rows and for schedules handled manually.
+    handlerKey: text('handler_key'),
     status: text('status')
       .$type<'pending' | 'claimed' | 'completed' | 'cancelled'>()
       .notNull()
@@ -4064,6 +4073,14 @@ export const worldSimulationSchedules = pgTable(
     check(
       'world_simulation_schedule_tick_valid',
       sql`(${table.dueTick} >= 0 AND (${table.sourceWorldRevision} IS NULL OR ${table.sourceWorldRevision} >= 0)) IS TRUE`,
+    ),
+    check(
+      'world_simulation_schedule_repeat_valid',
+      sql`${table.repeatEveryTicks} IS NULL OR (${table.repeatEveryTicks} >= 1 AND ${table.repeatEveryTicks} <= 3650)`,
+    ),
+    check(
+      'world_simulation_schedule_handler_key_valid',
+      sql`${table.handlerKey} IS NULL OR ${table.handlerKey} ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$'`,
     ),
     check(
       'world_simulation_schedule_actor_valid',
