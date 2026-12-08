@@ -4,6 +4,7 @@ import {
   WorldLedgerRefSchema,
   WorldResourceLedgerAccountRefSchema,
   formatWorldAmount,
+  worldLedgerAccountKey,
   worldResourceLedgerAccountKey,
   type WorldActorRef,
   type WorldCacheItem,
@@ -397,6 +398,11 @@ export async function listLedgerEntries(
   return rows.map(toLedgerEntry);
 }
 
+/**
+ * Folds one resource's movements for an account. `accountKey` is the
+ * `worldLedgerAccountKey` form (for example `external:asset.world.player-bags`)
+ * and deliberately excludes the resource id stored in `resourceId`.
+ */
 export async function getLedgerAccountBalance(
   executor: DbExecutor,
   input: {
@@ -434,7 +440,7 @@ export async function getWorldLedgerEndpointBalance(
   const balance = await getLedgerAccountBalance(executor, {
     worldId: input.worldId,
     resourceId: input.endpoint.resourceId,
-    accountKey: worldResourceLedgerAccountKey(input.endpoint),
+    accountKey: worldLedgerAccountKey(input.endpoint.account),
   });
   return BigInt(balance);
 }
