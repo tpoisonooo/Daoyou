@@ -28,6 +28,10 @@ import { ZodPipe } from '@server/http/zod.pipe.js';
 import { InventoryError } from '@server/inventory/operations.js';
 import type { ActiveCultivatorRef } from '@server/lib/auth/types.js';
 import { redisLockErrorResponse } from '@server/lib/http/errors.js';
+import {
+  WorldSimulationConflictError,
+  WorldSimulationNotFoundError,
+} from '@server/lib/repositories/world-simulation/errors.js';
 import { StoryGate } from '@server/story/story-gate.guard.js';
 import { ZodError } from 'zod';
 import { WorldPlayerError } from './playerErrors.js';
@@ -48,6 +52,35 @@ const WorldPlayerErrors = apiErrorFilter((error) => {
     return Response.json(
       { success: false, code: error.code, error: error.message },
       { status: error.status },
+    );
+  }
+  if (error instanceof WorldSimulationNotFoundError) {
+    if (error.entity === 'world') {
+      return Response.json(
+        {
+          success: false,
+          code: 'WORLD_NOT_SEEDED',
+          error: '白水世界尚未铺开，请稍后再来。',
+        },
+        { status: 404 },
+      );
+    }
+    return Response.json(
+      {
+        success: false,
+        error: '这部分世界见闻暂时缺失，请刷新后再看。',
+      },
+      { status: 404 },
+    );
+  }
+  if (error instanceof WorldSimulationConflictError) {
+    return Response.json(
+      {
+        success: false,
+        code: 'WORLD_STALE_REVISION',
+        error: '世界正在变化，请刷新后再看。',
+      },
+      { status: 409 },
     );
   }
   if (error instanceof InventoryRuleError || error instanceof InventoryError) {

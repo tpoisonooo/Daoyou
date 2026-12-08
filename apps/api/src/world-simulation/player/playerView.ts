@@ -590,5 +590,3 @@ export async function readWorldPlayerPlaceView(
     );
   });
 }
-
-
