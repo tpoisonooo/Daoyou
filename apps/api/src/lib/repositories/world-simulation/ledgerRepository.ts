@@ -3,7 +3,11 @@ import {
   WorldLedgerAccountRefSchema,
   WorldLedgerRefSchema,
   WorldResourceLedgerAccountRefSchema,
+  formatWorldAmount,
+  worldLedgerAccountKey,
   worldResourceLedgerAccountKey,
+  type WorldActorRef,
+  type WorldCacheItem,
   type WorldLedgerAccountRef,
   type WorldResourceLedgerAccountRef,
 } from '@daoyou/game-domain/world-simulation';
@@ -32,6 +36,61 @@ import {
 export type WorldStockTransferReason =
   (typeof WORLD_STOCK_TRANSFER_REASONS)[number];
 export type WorldLedgerReason = WorldStockTransferReason | 'growth';
+
+/**
+ * Runtime catalog externals used by the Baishui living slice. They are added by
+ * catalog assembly rather than the hashed seed payload, so their identities can
+ * grow without rewriting seed hashes. game-rules rejects ledger entries whose
+ * external id is not registered in the catalog.
+ */
+export const WORLD_LEDGER_EXTERNAL_IDS = {
+  cacheStorage: 'asset.world.cache-storage',
+  playerBags: 'asset.world.player-bags',
+} as const;
+
+export interface WorldLedgerItemResource {
+  resourceId: string;
+  itemIds: readonly string[];
+}
+
+/** Maps content item ids to the single world resource that accounts for them. */
+export function worldLedgerItemResourceIndex(
+  resources: readonly WorldLedgerItemResource[],
+): ReadonlyMap<string, string> {
+  const index = new Map<string, string>();
+  for (const resource of resources) {
+    for (const itemId of resource.itemIds) {
+      index.set(itemId, resource.resourceId);
+    }
+  }
+  return index;
+}
+
+/**
+ * Cache items that also exist in the world ledger. Items absent from the index
+ * (the pharmacy tally and gatherer knife) are fixed, non-ledger props.
+ */
+export function worldLedgerCacheQuantities(
+  items: readonly WorldCacheItem[],
+  itemResourceIndex: ReadonlyMap<string, string>,
+): Array<{ resourceId: string; quantity: string }> {
+  return items.flatMap((item) => {
+    const resourceId = itemResourceIndex.get(item.itemId);
+    return resourceId === undefined
+      ? []
+      : [{ resourceId, quantity: item.quantity }];
+  });
+}
+
+export function worldExternalLedgerAccount(
+  resourceId: string,
+  externalId: string,
+): WorldResourceLedgerAccountRef {
+  return WorldResourceLedgerAccountRefSchema.parse({
+    resourceId,
+    account: { kind: 'external', externalId },
+  });
+}
 
 export interface WorldLedgerMovement {
   entryId?: string;
@@ -97,7 +156,9 @@ function validateMovement(movement: WorldLedgerMovement) {
   }
   if (movement.applicationId === null) {
     if (movement.factIndex !== null) {
-      throw new Error('A ledger entry without an application cannot hold a fact index');
+      throw new Error(
+        'A ledger entry without an application cannot hold a fact index',
+      );
     }
   } else if (
     !Number.isInteger(movement.factIndex) ||
@@ -191,7 +252,9 @@ export async function insertLedgerEntry(
     .where(eq(worldSimulationLedgerEntries.entryId, entryId))
     .limit(1);
   if (existingById) {
-    if (!sameMovement(existingById, movement, validated, entryId, worldRevision)) {
+    if (
+      !sameMovement(existingById, movement, validated, entryId, worldRevision)
+    ) {
       throw new WorldSimulationConflictError(
         'ledger entry',
         entryId,
@@ -227,6 +290,71 @@ export async function insertLedgerEntry(
   throw new Error('Ledger entry insert was ignored without an existing row');
 }
 
+export interface WorldCacheEscrowBackingInput {
+  worldId: string;
+  worldRevision: number;
+  /** Cache id used in integrity errors. */
+  backingRef: string;
+  sourceActor: WorldActorRef;
+  items: readonly { resourceId: string; quantity: string }[];
+}
+
+/**
+ * Ensures `asset.world.cache-storage` holds the ledger quantity of an available
+ * cache. A cache created before escrow existed is backfilled from its source
+ * actor only; this helper never mints. The caller must hold the world row lock
+ * (and the cache row lock) so the balance check, backfill and later claim or
+ * decay stay serialized. Repeating it after a successful backfill is a no-op.
+ */
+export async function ensureWorldCacheEscrowBacking(
+  tx: DbTransaction,
+  input: WorldCacheEscrowBackingInput,
+): Promise<string[]> {
+  const entryIds: string[] = [];
+  for (const item of input.items) {
+    const escrow = worldExternalLedgerAccount(
+      item.resourceId,
+      WORLD_LEDGER_EXTERNAL_IDS.cacheStorage,
+    );
+    const needed = BigInt(item.quantity);
+    const escrowed = await getWorldLedgerEndpointBalance(tx, {
+      worldId: input.worldId,
+      endpoint: escrow,
+    });
+    if (escrowed >= needed) continue;
+    const shortfall = needed - escrowed;
+    const source = {
+      resourceId: item.resourceId,
+      account: { kind: 'actor' as const, actor: input.sourceActor },
+    };
+    const sourceBalance = await getWorldLedgerEndpointBalance(tx, {
+      worldId: input.worldId,
+      endpoint: source,
+    });
+    if (sourceBalance < shortfall) {
+      throw new WorldSimulationIntegrityError(
+        'cache escrow',
+        input.backingRef,
+        `the cache is short ${formatWorldAmount(shortfall)} ${item.resourceId} in escrow and its source actor holds ${formatWorldAmount(sourceBalance)}; reset the local world-simulation demo rows and bootstrap again instead of minting`,
+      );
+    }
+    entryIds.push(
+      await insertLedgerEntry(tx, {
+        worldId: input.worldId,
+        applicationId: null,
+        factIndex: null,
+        worldRevision: input.worldRevision,
+        resourceId: item.resourceId,
+        from: source,
+        to: escrow,
+        amount: formatWorldAmount(shortfall),
+        reason: 'other',
+      }),
+    );
+  }
+  return entryIds;
+}
+
 export async function listLedgerEntries(
   executor: DbExecutor,
   worldId: string,
@@ -245,10 +373,7 @@ export async function listLedgerEntries(
       and(
         eq(worldSimulationLedgerEntries.worldId, worldId),
         filter.applicationId
-          ? eq(
-              worldSimulationLedgerEntries.applicationId,
-              filter.applicationId,
-            )
+          ? eq(worldSimulationLedgerEntries.applicationId, filter.applicationId)
           : undefined,
         filter.resourceId
           ? eq(worldSimulationLedgerEntries.resourceId, filter.resourceId)
@@ -273,6 +398,11 @@ export async function listLedgerEntries(
   return rows.map(toLedgerEntry);
 }
 
+/**
+ * Folds one resource's movements for an account. `accountKey` is the
+ * `worldLedgerAccountKey` form (for example `external:asset.world.player-bags`)
+ * and deliberately excludes the resource id stored in `resourceId`.
+ */
 export async function getLedgerAccountBalance(
   executor: DbExecutor,
   input: {
@@ -283,9 +413,10 @@ export async function getLedgerAccountBalance(
 ): Promise<string> {
   const [row] = await executor
     .select({
-      balance: sql<string>`COALESCE(SUM(CASE WHEN ${worldSimulationLedgerEntries.fromAccountKey} = ${input.accountKey} THEN -${worldSimulationLedgerEntries.amount} WHEN ${worldSimulationLedgerEntries.toAccountKey} = ${input.accountKey} THEN ${worldSimulationLedgerEntries.amount} ELSE 0 END), 0)`.mapWith(
-        String,
-      ),
+      balance:
+        sql<string>`COALESCE(SUM(CASE WHEN ${worldSimulationLedgerEntries.fromAccountKey} = ${input.accountKey} THEN -${worldSimulationLedgerEntries.amount} WHEN ${worldSimulationLedgerEntries.toAccountKey} = ${input.accountKey} THEN ${worldSimulationLedgerEntries.amount} ELSE 0 END), 0)`.mapWith(
+          String,
+        ),
     })
     .from(worldSimulationLedgerEntries)
     .where(
@@ -299,6 +430,19 @@ export async function getLedgerAccountBalance(
       ),
     );
   return row?.balance ?? '0';
+}
+
+/** Folded balance of one registered endpoint (resource + account). */
+export async function getWorldLedgerEndpointBalance(
+  executor: DbExecutor,
+  input: { worldId: string; endpoint: WorldResourceLedgerAccountRef },
+): Promise<bigint> {
+  const balance = await getLedgerAccountBalance(executor, {
+    worldId: input.worldId,
+    resourceId: input.endpoint.resourceId,
+    accountKey: worldLedgerAccountKey(input.endpoint.account),
+  });
+  return BigInt(balance);
 }
 
 export async function readLedgerEntryOrThrow(

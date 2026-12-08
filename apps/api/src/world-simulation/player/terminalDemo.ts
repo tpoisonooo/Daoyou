@@ -2,6 +2,7 @@ import type { WorldTransitionApplicationReceiptV1 } from '@daoyou/contracts/worl
 import {
   CHANGQI_CACHE_TEMPLATE,
   CHANGQI_TERMINAL_DEMO,
+  WORLD_SIMULATION_SEED_PAYLOAD,
   WORLD_SIMULATION_WORLD_ID,
 } from '@daoyou/game-content/world-simulation';
 import {
@@ -16,24 +17,36 @@ import { Inject, Injectable } from '@nestjs/common';
 import { DRIZZLE_DATABASE } from '@server/database/database.service.js';
 import type { DbClient } from '@server/lib/drizzle/db.js';
 import { withRedisLock } from '@server/lib/redis/lock.js';
-import { getCache } from '@server/lib/repositories/world-simulation/cacheRepository.js';
+import {
+  getCache,
+  lockCache,
+} from '@server/lib/repositories/world-simulation/cacheRepository.js';
 import { WorldSimulationIntegrityError } from '@server/lib/repositories/world-simulation/errors.js';
-import { getApplicationReceipt } from '@server/lib/repositories/world-simulation/transitionReceiptRepository.js';
+import {
+  WORLD_LEDGER_EXTERNAL_IDS,
+  ensureWorldCacheEscrowBacking,
+  worldLedgerCacheQuantities,
+  worldLedgerItemResourceIndex,
+} from '@server/lib/repositories/world-simulation/ledgerRepository.js';
 import {
   getVerdictForProposal,
   listWorldProposalsByIdempotencyPrefix,
   type WorldSystemTransitionProposalV1,
 } from '@server/lib/repositories/world-simulation/proposalRepository.js';
-import { readWorldStateOrThrow } from '@server/lib/repositories/world-simulation/worldStateRepository.js';
+import { getApplicationReceipt } from '@server/lib/repositories/world-simulation/transitionReceiptRepository.js';
+import {
+  lockWorldState,
+  readWorldStateOrThrow,
+} from '@server/lib/repositories/world-simulation/worldStateRepository.js';
+import { randomUUID } from 'node:crypto';
 import {
   assembleWorldSimulationState,
   type WorldStateAssembly,
 } from '../application/catalogState.js';
 import { WorldSimulationExecutorService } from '../application/executor.js';
-import { WorldSimulationProposalService } from '../application/proposals.js';
 import { hashWorldMutationProgram } from '../application/programHash.js';
+import { WorldSimulationProposalService } from '../application/proposals.js';
 import { verifyBaishuiSeedContent } from '../application/seedPlan.js';
-import { randomUUID } from 'node:crypto';
 import { WorldPlayerError } from './playerErrors.js';
 
 const WORLD_ID = WORLD_SIMULATION_WORLD_ID;
@@ -45,6 +58,13 @@ const REQUIRED_FACT_KINDS = [
   'cache.created',
   'population.transitioned',
 ] as const;
+
+const LEDGER_ITEM_RESOURCES = worldLedgerItemResourceIndex(
+  WORLD_SIMULATION_SEED_PAYLOAD.resources.map((seed) => ({
+    resourceId: seed.resource.resourceId,
+    itemIds: seed.itemIds,
+  })),
+);
 
 function findNpcState(assembly: WorldStateAssembly) {
   const state = assembly.state.npcStates.find((candidate) =>
@@ -63,8 +83,7 @@ function findNpcState(assembly: WorldStateAssembly) {
 function findCohort(assembly: WorldStateAssembly) {
   const cohort = assembly.state.cohorts.find(
     (candidate) =>
-      candidate.cohort.cohortId ===
-      DEMO.populationTransition.cohort.cohortId,
+      candidate.cohort.cohortId === DEMO.populationTransition.cohort.cohortId,
   );
   if (!cohort) {
     throw new WorldSimulationIntegrityError(
@@ -78,8 +97,10 @@ function findCohort(assembly: WorldStateAssembly) {
 
 /**
  * The canonical terminal program is content, not player input: the three
- * harvested herbs move from the foothill stock into Changqi's cache, Changqi
- * dies, the cache appears, and the town cohort loses one resident.
+ * harvested herbs move from the foothill stock into Changqi's hands, then into
+ * the cache-storage escrow before the cache appears, Changqi dies, and the town
+ * cohort loses one resident. The cache item list and the escrow must describe
+ * the same herb quantity or the cache would duplicate ledger-backed stock.
  */
 export function buildTerminalDemoProgram(
   assembly: WorldStateAssembly,
@@ -93,6 +114,19 @@ export function buildTerminalDemoProgram(
   }
   const npcState = findNpcState(assembly);
   const cohort = findCohort(assembly);
+  const escrowed = worldLedgerCacheQuantities(
+    CHANGQI_CACHE_TEMPLATE.items,
+    LEDGER_ITEM_RESOURCES,
+  ).find(
+    (item) => item.resourceId === DEMO.preTerminalHarvest.stock.resourceId,
+  );
+  if (!escrowed || escrowed.quantity !== DEMO.preTerminalHarvest.amount) {
+    throw new WorldSimulationIntegrityError(
+      'terminal demo',
+      DEMO.demoId,
+      'the cache herb quantity does not match the pre-terminal harvest',
+    );
+  }
   const stock = assembly.state.stocks.find(
     (candidate) =>
       sameWorldLocation(
@@ -131,6 +165,22 @@ export function buildTerminalDemoProgram(
         },
         amount: DEMO.preTerminalHarvest.amount,
         reason: DEMO.preTerminalHarvest.reason,
+      },
+      {
+        op: 'stock.transfer',
+        from: {
+          resourceId: escrowed.resourceId,
+          account: { kind: 'actor', actor: DEMO.npc },
+        },
+        to: {
+          resourceId: escrowed.resourceId,
+          account: {
+            kind: 'external',
+            externalId: WORLD_LEDGER_EXTERNAL_IDS.cacheStorage,
+          },
+        },
+        amount: escrowed.quantity,
+        reason: 'other',
       },
       {
         op: 'npc.terminal',
@@ -244,6 +294,7 @@ export class WorldTerminalDemoService {
           );
           await this.assertCacheExists();
           assertExpectedFacts(DEMO.cacheId, receipt);
+          const escrowEntryIds = await this.ensureCacheEscrowBacking();
           return {
             created: false,
             alreadyApplied: true,
@@ -251,6 +302,7 @@ export class WorldTerminalDemoService {
             verdictId: verdict?.verdict.verdictId ?? null,
             receipt,
             cacheId: DEMO.cacheId,
+            escrowEntryIds,
           };
         }
 
@@ -281,9 +333,7 @@ export class WorldTerminalDemoService {
           }
           let verdict = await getVerdictForProposal(this.db, proposalId);
           if (!verdict) {
-            verdict = (
-              await this.proposals.adjudicate({ proposalId })
-            ).verdict;
+            verdict = (await this.proposals.adjudicate({ proposalId })).verdict;
           }
           const outcome = await this.executor.apply({
             proposalId,
@@ -292,6 +342,7 @@ export class WorldTerminalDemoService {
           if (outcome.status === 'applied') {
             await this.assertCacheExists();
             assertExpectedFacts(DEMO.cacheId, outcome.receipt);
+            const escrowEntryIds = await this.ensureCacheEscrowBacking();
             return {
               created: true,
               alreadyApplied: false,
@@ -299,6 +350,7 @@ export class WorldTerminalDemoService {
               verdictId: verdict.verdict.verdictId,
               receipt: outcome.receipt,
               cacheId: DEMO.cacheId,
+              escrowEntryIds,
             };
           }
           if (outcome.status === 'rejected') {
@@ -316,6 +368,27 @@ export class WorldTerminalDemoService {
         );
       },
     );
+  }
+
+  /**
+   * Older local demos created the cache before cache-storage escrow existed, so
+   * the same herbs were counted both in the source actor's ledger account and
+   * in the cache. The shared ledger helper backfills that actor only and never
+   * mints; balance checks keep repeated bootstraps idempotent.
+   */
+  private async ensureCacheEscrowBacking(): Promise<string[]> {
+    return this.db.transaction(async (tx) => {
+      const world = await lockWorldState(tx, WORLD_ID);
+      const cache = await lockCache(tx, WORLD_ID, DEMO.cacheId);
+      if (cache.status !== 'available') return [];
+      return ensureWorldCacheEscrowBacking(tx, {
+        worldId: WORLD_ID,
+        worldRevision: world.revision,
+        backingRef: DEMO.cacheId,
+        sourceActor: cache.sourceActor,
+        items: worldLedgerCacheQuantities(cache.items, LEDGER_ITEM_RESOURCES),
+      });
+    });
   }
 
   private async assertCacheExists(): Promise<void> {
