@@ -14,10 +14,12 @@ import {
   StoryPassageAction,
   StoryPassageDetail,
 } from '@app/components/feature/story/StoryPassageDetail';
+import { WorldPlacePanel } from '@app/components/feature/world-simulation/WorldPlacePanel';
 import { GameTaskIndicator } from '@app/components/game-shell/GameTaskIndicator';
 import { InkDetailDrawer } from '@app/components/ui/InkDetailDrawer';
 import { useGameSettings } from '@app/lib/game-setting';
 import { usePlayerSession } from '@app/lib/resources/player';
+import { isWorldPlayerPlaceId } from '@app/lib/resources/worldSimulation';
 import { useStory } from '@app/lib/story/useStory';
 import {
   getMapAreaContent,
@@ -339,6 +341,7 @@ export function AtlasArea({
           key={selectedPlace.id}
           place={selectedPlace}
           onClose={closeLocation}
+          worldSimulationReadOnly={storyOnly}
           story={storyAtPlace}
           journey={
             storyAtPlace?.passage && passage
@@ -356,11 +359,13 @@ function AtlasPlaceOccupants({
   onClose,
   story,
   journey,
+  worldSimulationReadOnly,
 }: {
   place: MapAreaPlace;
   onClose(): void;
   story?: StoryView;
   journey?: { story: StoryView; passage: MapPassage };
+  worldSimulationReadOnly: boolean;
 }) {
   const navigate = useNavigate();
   const facilities = place.scene?.facilities ?? [];
@@ -374,6 +379,7 @@ function AtlasPlaceOccupants({
     : undefined;
   const activeEntry = story?.playHref ? story.entry : undefined;
   const activeActorId = activeEntry && `${activeEntry.kind}:${activeEntry.id}`;
+  const worldPlaceId = isWorldPlayerPlaceId(place.id) ? place.id : undefined;
   const isActive = (kind: 'npc' | 'facility', id: string) =>
     activeEntry?.kind === kind && activeEntry.id === id;
   const actors = [
@@ -410,6 +416,14 @@ function AtlasPlaceOccupants({
           <StoryPassageDetail {...journey} />
         ) : undefined
       }
+      worldPanel={
+        worldPlaceId ? (
+          <WorldPlacePanel
+            placeId={worldPlaceId}
+            readOnly={worldSimulationReadOnly}
+          />
+        ) : undefined
+      }
       onClose={onClose}
       actors={actors}
       onActivate={(id) => {
@@ -421,7 +435,9 @@ function AtlasPlaceOccupants({
         if (journey && id === passageActor?.id)
           return <StoryPassageDetail {...journey} />;
         const npc = npcs.find((item) => `npc:${item.id}` === id);
-        const facility = facilities.find((item) => `facility:${item.id}` === id);
+        const facility = facilities.find(
+          (item) => `facility:${item.id}` === id,
+        );
         if (!npc && !facility) return null;
         return (
           <section className="space-y-4">
