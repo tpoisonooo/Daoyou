@@ -30,6 +30,7 @@ import {
   eq,
   inArray,
   isNull,
+  like,
   lt,
   notExists,
   or,
@@ -168,6 +169,39 @@ export async function getProposal(
     .where(eq(worldSimulationProposals.proposalId, proposalId))
     .limit(1);
   return row ? toProposal(row) : null;
+}
+
+/**
+ * Deterministic system jobs use a stable idempotency-key prefix to prove that
+ * their canonical program already ran. The prefix is caller-owned, bounded
+ * input and is only used by internal cron paths.
+ */
+export async function listWorldProposalsByIdempotencyPrefix(
+  executor: DbExecutor,
+  worldId: string,
+  prefix: string,
+  limit = 32,
+): Promise<WorldProposalV1[]> {
+  const world = WorldWorldIdSchema.parse(worldId);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(prefix)) {
+    throw new Error('The idempotency prefix is not a stable bounded key');
+  }
+  const bounded = Math.min(Math.max(limit, 1), 64);
+  const rows = await executor
+    .select()
+    .from(worldSimulationProposals)
+    .where(
+      and(
+        eq(worldSimulationProposals.worldId, world),
+        like(worldSimulationProposals.idempotencyKey, `${prefix}%`),
+      ),
+    )
+    .orderBy(
+      asc(worldSimulationProposals.createdAt),
+      asc(worldSimulationProposals.proposalId),
+    )
+    .limit(bounded);
+  return rows.map(toProposal);
 }
 
 async function insertProposalRow(
