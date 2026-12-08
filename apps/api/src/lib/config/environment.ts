@@ -43,6 +43,12 @@ const environmentSchema = z
     PLAY_VERIFICATION: z.enum(['on', 'off']).default('on'),
     /** 后台模型任务（剧本库、材料库生成）：缺省时只在 production 运行，其他环境须显式设为 on。 */
     BACKGROUND_LLM_JOBS: z.enum(['on', 'off']).optional(),
+    /** 世界模拟时钟自动推进：production 缺省关闭，其他环境缺省开启；与后台模型任务开关相互独立。 */
+    WORLD_SIMULATION_CLOCK_ENABLED: z.enum(['on', 'off']).optional(),
+    /** 每个世界 tick 的现实毫秒数；1 tick 等于 1 个世界日，缺省 30 分钟。 */
+    WORLD_SIMULATION_TICK_INTERVAL_MS: positiveInteger('1800000'),
+    /** 单次结算最多补算的 tick 数，避免长时间停机后一次性追平；范围 1..24。 */
+    WORLD_SIMULATION_MAX_CATCHUP_TICKS: positiveInteger('3', 24),
     ARK_AVATAR_API_KEY: z.string().trim().optional(),
     AVATAR_COS_BUCKET: z.string().trim().optional(),
     AVATAR_COS_REGION: z.string().trim().optional(),
@@ -83,6 +89,31 @@ const environmentSchema = z
   });
 
 export type RuntimeEnvironment = z.infer<typeof environmentSchema>;
+
+export interface WorldSimulationClockConfig {
+  /** 是否按现实时间自动推进世界 tick。 */
+  enabled: boolean;
+  /** 每个世界 tick 的现实毫秒数。 */
+  tickIntervalMs: number;
+  /** 单次结算最多补算的 tick 数。 */
+  maxCatchupTicks: number;
+}
+
+/**
+ * 世界时钟的解析值：开关缺省只在非 production 开启，时长和补算上限已通过环境校验。
+ * Nest 边界应通过 AppConfigService.getWorldSimulationClock() 读取。
+ */
+export function resolveWorldSimulationClockConfig(
+  env: RuntimeEnvironment,
+): WorldSimulationClockConfig {
+  return {
+    enabled: env.WORLD_SIMULATION_CLOCK_ENABLED
+      ? env.WORLD_SIMULATION_CLOCK_ENABLED === 'on'
+      : env.NODE_ENV !== 'production',
+    tickIntervalMs: Number(env.WORLD_SIMULATION_TICK_INTERVAL_MS),
+    maxCatchupTicks: Number(env.WORLD_SIMULATION_MAX_CATCHUP_TICKS),
+  };
+}
 
 /**
  * 没有玩家在等、也没有人逐次确认的模型调用是否允许运行。这类任务一旦启动就会清空队列并持续花钱，
