@@ -109,6 +109,19 @@ function cacheDecayOp(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function npcMoveOp(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'npc.move',
+    npc: actors.changqi,
+    expectedRevision: 1,
+    fromLocation: foothill,
+    toLocation: ferry,
+    reason: 'patrol-route',
+    evidenceRefs: [evidence.changqiDebt],
+    ...overrides,
+  };
+}
+
 function npcTerminalOp(overrides: Record<string, unknown> = {}) {
   return {
     op: 'npc.terminal',
@@ -860,6 +873,220 @@ describe('pure world transition reducer', () => {
       }),
       'stale_world_revision',
     );
+  });
+
+  it('moves an active NPC with CAS, locational provenance and an auditable fact', () => {
+    const state = makeState();
+    const before = parseState(state);
+    const result = expectOk(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([npcMoveOp()]),
+        state,
+      }),
+    );
+
+    expect(result.facts).toEqual([
+      {
+        kind: 'npc.moved',
+        npc: actors.changqi,
+        fromLocation: foothill,
+        toLocation: ferry,
+        reason: 'patrol-route',
+        evidenceRefs: [evidence.changqiDebt],
+      },
+    ]);
+    expect(result.ledger).toEqual([]);
+    expect(result.cacheClaims).toEqual([]);
+    expect(result.stateDeltas.stocks).toEqual([]);
+    expect(result.stateDeltas.cohorts).toEqual([]);
+    expect(result.stateDeltas.caches).toEqual([]);
+    expect(result.stateDeltas.ledger).toEqual([]);
+    expect(result.stateDeltas.npcStates).toEqual([
+      {
+        version: 1,
+        worldId: TEST_WORLD_ID,
+        npc: actors.changqi,
+        status: 'active',
+        location: ferry,
+        revision: 2,
+      },
+    ]);
+
+    const after = applyWorldSimulationDeltas(before, result.stateDeltas);
+    expect(
+      after.npcStates.find((npcState) => npcState.npc.id === 'changqi'),
+    ).toMatchObject({ status: 'active', location: ferry, revision: 2 });
+    expect(
+      after.npcStates.find((npcState) => npcState.npc.id === 'ahe'),
+    ).toMatchObject({ status: 'active', location: foothill, revision: 1 });
+    expect(worldResourceTotal(after, HERB)).toBe(
+      worldResourceTotal(before, HERB),
+    );
+  });
+
+  it('rejects stale, misplaced, inactive and protected NPC movement', () => {
+    expectFailure(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([npcMoveOp({ expectedRevision: 2 })]),
+      }),
+      'stale_npc_revision',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([
+          npcMoveOp({ fromLocation: ferry, toLocation: town }),
+        ]),
+      }),
+      'npc_location_mismatch',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.wanqiao,
+        program: makeProgram([npcMoveOp()]),
+      }),
+      'unauthorized_actor',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([
+          npcMoveOp({
+            toLocation: {
+              kind: 'area',
+              areaId: 'TN_YUE_01',
+              placeId: 'reed-berth',
+            },
+          }),
+        ]),
+      }),
+      'unknown_location',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([npcMoveOp()]),
+        catalog: makeCatalog({
+          storyProtection: makeStoryProtection({ silentLocations: [ferry] }),
+        }),
+      }),
+      'silent_location',
+    );
+
+    const deadState = makeState({
+      npcStates: [
+        {
+          version: 1,
+          worldId: TEST_WORLD_ID,
+          npc: actors.ahe,
+          status: 'active',
+          location: foothill,
+          revision: 1,
+        },
+        {
+          version: 1,
+          worldId: TEST_WORLD_ID,
+          npc: actors.changqi,
+          status: 'dead',
+          location: foothill,
+          revision: 2,
+        },
+      ],
+    });
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([npcMoveOp({ expectedRevision: 2 })]),
+        state: deadState,
+      }),
+      'npc_not_active',
+    );
+
+    const aheApprovedCatalog = makeCatalog({
+      stewardedLocationsByActor: { 'npc:ahe': [foothill, ferry] },
+    });
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([
+          npcMoveOp({
+            npc: actors.ahe,
+            evidenceRefs: [evidence.storyBeatMineBaishui],
+          }),
+        ]),
+        catalog: makeCatalog({
+          stewardedLocationsByActor: { 'npc:ahe': [foothill] },
+        }),
+      }),
+      'story_protected_actor',
+    );
+
+    const approved = expectOk(
+      runTransition({
+        actor: actors.ahe,
+        program: makeProgram([
+          npcMoveOp({
+            npc: actors.ahe,
+            evidenceRefs: [evidence.storyBeatMineBaishui],
+          }),
+        ]),
+        catalog: aheApprovedCatalog,
+      }),
+    );
+    expect(approved.facts[0]).toMatchObject({
+      kind: 'npc.moved',
+      npc: actors.ahe,
+      toLocation: ferry,
+    });
+    expect(approved.stateDeltas.npcStates[0]).toMatchObject({
+      location: ferry,
+      revision: 2,
+    });
+  });
+
+  it('keeps terminal location checks tied to the moved-to location', () => {
+    const moved = expectOk(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([npcMoveOp()]),
+      }),
+    );
+    const afterMove = applyWorldSimulationDeltas(
+      parseState(makeState()),
+      moved.stateDeltas,
+    );
+
+    expectFailure(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([npcTerminalOp({ expectedRevision: 2 })]),
+        state: afterMove,
+      }),
+      'npc_location_mismatch',
+    );
+
+    const terminal = expectOk(
+      runTransition({
+        actor: actors.changqi,
+        program: makeProgram([
+          npcTerminalOp({ expectedRevision: 2, location: ferry }),
+        ]),
+        state: afterMove,
+      }),
+    );
+    expect(terminal.facts).toEqual([
+      {
+        kind: 'npc.terminated',
+        npc: actors.changqi,
+        fromStatus: 'active',
+        toStatus: 'dead',
+        location: ferry,
+        cause: 'patrol-disturbance-slope-fall',
+        evidenceRefs: [evidence.changqiDebt],
+      },
+    ]);
   });
 
   it('decays an available cache explicitly without minting or burning stock', () => {

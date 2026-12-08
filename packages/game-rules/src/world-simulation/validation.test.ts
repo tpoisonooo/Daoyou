@@ -162,6 +162,19 @@ function cacheDecay(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function npcMove(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'npc.move',
+    npc: actors.changqi,
+    expectedRevision: 1,
+    fromLocation: foothill,
+    toLocation: ferry,
+    reason: 'patrol-route',
+    evidenceRefs: [evidence.changqiDebt],
+    ...overrides,
+  };
+}
+
 function npcTerminal(overrides: Record<string, unknown> = {}) {
   return {
     op: 'npc.terminal',
@@ -244,6 +257,7 @@ describe('static world mutation validation', () => {
       [actors.ahe, makeProgram([relationUpsert()])],
       [actors.ahe, makeProgram([doctrineRevise()])],
       [actors.changqi, makeProgram([npcTerminal()])],
+      [actors.changqi, makeProgram([npcMove()])],
       [
         actors.world,
         makeProgram([
@@ -268,6 +282,7 @@ describe('static world mutation validation', () => {
           cacheCreate(),
           cacheClaim(),
           cacheDecay(),
+          npcMove(),
           npcTerminal(),
           relationUpsert(),
           doctrineRevise(),
@@ -510,6 +525,91 @@ describe('static world mutation validation', () => {
     );
   });
 
+  it('validates NPC movement authority, locations, evidence and story limits', () => {
+    const reedBerth = {
+      kind: 'area',
+      areaId: 'TN_YUE_01',
+      placeId: 'reed-berth',
+    } as const;
+    const aheApprovedCatalog = makeCatalog({
+      stewardedLocationsByActor: {
+        'npc:ahe': [foothill, ferry],
+      },
+    });
+
+    const protectedMove = validate({
+      actor: actors.ahe,
+      program: makeProgram([
+        npcMove({
+          npc: actors.ahe,
+          evidenceRefs: [evidence.storyBeatMineBaishui],
+        }),
+      ]),
+      catalog: aheApprovedCatalog,
+    });
+    expect(protectedMove.ok).toBe(true);
+    expect(
+      validate({
+        actor: actors.world,
+        program: makeProgram([npcMove()]),
+      }).ok,
+    ).toBe(true);
+
+    const cases: Array<
+      [WorldActorRef, unknown, WorldSimulationRejectionCode, unknown?]
+    > = [
+      [
+        actors.world,
+        makeProgram([npcMove({ npc: { kind: 'npc', id: 'ghost' } })]),
+        'unknown_actor',
+      ],
+      [
+        actors.world,
+        makeProgram([npcMove({ fromLocation: reedBerth })]),
+        'unknown_location',
+      ],
+      [
+        actors.world,
+        makeProgram([npcMove({ toLocation: reedBerth })]),
+        'unknown_location',
+      ],
+      [actors.wanqiao, makeProgram([npcMove()]), 'unauthorized_actor'],
+      [actors.ahe, makeProgram([npcMove()]), 'unauthorized_actor'],
+      [
+        actors.changqi,
+        makeProgram([npcMove({ evidenceRefs: [evidence.aheDeath] })]),
+        'evidence_unknown',
+      ],
+      [
+        actors.world,
+        makeProgram([npcMove(), npcMove()]),
+        'duplicate_identifier',
+      ],
+      [
+        actors.world,
+        makeProgram([
+          npcMove({
+            npc: actors.ahe,
+            evidenceRefs: [evidence.storyBeatMineBaishui],
+          }),
+        ]),
+        'story_protected_actor',
+        makeCatalog({ stewardedLocationsByActor: { 'npc:ahe': [foothill] } }),
+      ],
+      [
+        actors.world,
+        makeProgram([npcMove()]),
+        'silent_location',
+        makeCatalog({
+          storyProtection: makeStoryProtection({ silentLocations: [ferry] }),
+        }),
+      ],
+    ];
+    for (const [actor, program, code, catalog] of cases) {
+      expectRejection(validate({ actor, program, catalog }), code);
+    }
+  });
+
   it('rejects mint sources, non-destructible burn targets and disallowed reasons', () => {
     const cases: Array<[WorldActorRef, unknown, WorldSimulationRejectionCode]> =
       [
@@ -667,6 +767,17 @@ describe('static world mutation validation', () => {
       validate({
         actor: actors.world,
         program: makeProgram(nineTerminals),
+      }),
+      'budget_exceeded',
+    );
+
+    const nineMoves = Array.from({ length: 9 }, (_, index) =>
+      npcMove({ npc: { kind: 'npc', id: `npc.${index}` } }),
+    );
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram(nineMoves),
       }),
       'budget_exceeded',
     );

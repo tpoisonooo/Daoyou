@@ -4,6 +4,7 @@ import {
   worldLocationKey,
   type WorldActorRef,
   type WorldMutationOperation,
+  type WorldNpcActorRef,
 } from '@daoyou/game-domain/world-simulation';
 
 import type { WorldSimulationCatalogIndex } from './catalog.js';
@@ -24,6 +25,18 @@ function isProtectedActor(
   catalogIndex: WorldSimulationCatalogIndex,
 ): boolean {
   return catalogIndex.protectedActorKeys.has(worldActorKey(actor));
+}
+
+/**
+ * For NPCs the catalog's stewarded locations are resolved by the host from the
+ * identity home, initial location and story-guard required locations, so they
+ * are the approved story footprint a protected NPC may move within.
+ */
+function approvedNpcLocationKeys(
+  npc: WorldNpcActorRef,
+  catalogIndex: WorldSimulationCatalogIndex,
+): ReadonlySet<string> | undefined {
+  return catalogIndex.stewardedLocationKeysByActor.get(worldActorKey(npc));
 }
 
 /**
@@ -104,6 +117,27 @@ export function checkWorldStoryProtection(input: {
           'Population transitions cannot occur in a silent story location',
           context,
         );
+      }
+      return null;
+    case 'npc.move':
+      if (isSilentLocation(op.toLocation, catalogIndex)) {
+        return createWorldSimulationRejection(
+          'validation',
+          'silent_location',
+          'An NPC cannot move into a silent story location',
+          context,
+        );
+      }
+      if (isProtectedActor(op.npc, catalogIndex)) {
+        const approved = approvedNpcLocationKeys(op.npc, catalogIndex);
+        if (!approved?.has(worldLocationKey(op.toLocation))) {
+          return createWorldSimulationRejection(
+            'validation',
+            'story_protected_actor',
+            'A story-protected NPC cannot leave its approved story locations',
+            context,
+          );
+        }
       }
       return null;
     case 'npc.terminal':

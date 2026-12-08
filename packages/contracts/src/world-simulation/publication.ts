@@ -30,6 +30,7 @@ const WORLD_APPLIED_FACT_REF_KIND_MAP = {
   'cache.created': true,
   'cache.claimed': true,
   'cache.decayed': true,
+  'npc.moved': true,
   'npc.terminated': true,
   'relation.updated': true,
   'doctrine.revised': true,
@@ -49,7 +50,7 @@ export const WORLD_APPLIED_FACT_REF_KINDS = Object.keys(
  * - stock.transferred: `${worldResourceLedgerAccountKey(from)}>${worldResourceLedgerAccountKey(to)}`
  * - population.transitioned: cohortId
  * - cache.created / cache.claimed / cache.decayed: cacheId
- * - npc.terminated: worldActorKey(npc)
+ * - npc.moved / npc.terminated: worldActorKey(npc)
  * - relation.updated: `${worldActorKey(npc)}>${player.id}`
  * - doctrine.revised: revisionId
  * - schedule.created: scheduleId
