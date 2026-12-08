@@ -11,6 +11,7 @@ export function MapLocationDrawer({
   description,
   footer,
   actors,
+  worldPanel,
   onActivate,
   onClose,
   renderConversation,
@@ -19,6 +20,7 @@ export function MapLocationDrawer({
   description?: string;
   footer?: ReactNode;
   actors: readonly RoomActorView[];
+  worldPanel?: ReactNode;
   onActivate?(id: string): boolean;
   onClose(): void;
   renderConversation(actorId: string, onExit: () => void): ReactNode;
@@ -57,6 +59,9 @@ export function MapLocationDrawer({
       }
       overlayClassName="bg-ink/20"
     >
+      {worldPanel ? (
+        <div className={activeActor ? 'hidden' : 'pb-3'}>{worldPanel}</div>
+      ) : null}
       {activeActor ? (
         <div ref={conversation} tabIndex={-1}>
           <NpcConversationPresentationProvider presentation="immersive">
