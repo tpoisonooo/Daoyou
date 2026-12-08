@@ -1,4 +1,3 @@
-import type { PlayerStateMutationResponse } from '../player.js';
 import {
   WORLD_CACHE_STATUS_VALUES,
   WORLD_NPC_STATUS_VALUES,
@@ -11,6 +10,7 @@ import {
   WorldWorldIdSchema,
 } from '@daoyou/game-domain/world-simulation';
 import { z } from 'zod';
+import type { PlayerStateMutationResponse } from '../player.js';
 
 /** First player slice: the three existing Baishui waterway places. */
 export const WORLD_PLAYER_PLACE_IDS = [
@@ -35,6 +35,7 @@ export const WORLD_PLAYER_ERROR_CODES = [
   'WORLD_UNSUPPORTED_ITEM',
   'WORLD_INSUFFICIENT_STOCK',
   'WORLD_HARVEST_UNAVAILABLE',
+  'WORLD_AHE_UNAVAILABLE',
   'WORLD_ACTION_CONFLICT',
   'WORLD_NOT_SEEDED',
   'WORLD_TERMINAL_REJECTED',
@@ -52,9 +53,17 @@ export const WorldPlayerPlaceRefV1Schema = z.strictObject({
   displayName: z.string().trim().min(1).max(64),
 });
 
-export type WorldPlayerPlaceRefV1 = z.infer<
-  typeof WorldPlayerPlaceRefV1Schema
->;
+export type WorldPlayerPlaceRefV1 = z.infer<typeof WorldPlayerPlaceRefV1Schema>;
+
+export const WORLD_STOCK_GROWTH_MODES = [
+  'normal',
+  'recovering',
+  'dormant',
+] as const;
+
+export const WorldStockGrowthModeSchema = z.enum(WORLD_STOCK_GROWTH_MODES);
+
+export type WorldStockGrowthMode = z.infer<typeof WorldStockGrowthModeSchema>;
 
 export const WorldPlayerStockViewV1Schema = z
   .strictObject({
@@ -64,14 +73,62 @@ export const WorldPlayerStockViewV1Schema = z
     amount: WorldAmountSchema,
     capacity: WorldAmountSchema,
     revision: WorldRevisionSchema,
-    recoverThresholdPercent: z.number().int().min(0).max(100).optional(),
+    recoverThresholdPercent: z.number().int().min(1).max(100).optional(),
+    growthMode: WorldStockGrowthModeSchema.optional(),
+    recoveringDays: z.number().int().min(1).max(365).optional(),
+    dormantDays: z.number().int().min(1).max(365).optional(),
   })
   .superRefine((stock, ctx) => {
-    if (BigInt(stock.amount) > BigInt(stock.capacity)) {
+    const amount = BigInt(stock.amount);
+    const capacity = BigInt(stock.capacity);
+    if (amount > capacity) {
       ctx.addIssue({
         code: 'custom',
         message: 'Stock amount cannot exceed capacity',
         path: ['amount'],
+      });
+    }
+    const growthFields = [
+      stock.recoverThresholdPercent,
+      stock.growthMode,
+      stock.recoveringDays,
+      stock.dormantDays,
+    ];
+    if (growthFields.some((value) => value === undefined)) {
+      if (growthFields.some((value) => value !== undefined)) {
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'A growth-capable stock must state its mode, threshold and both durations',
+          path: ['growthMode'],
+        });
+      }
+      return;
+    }
+    const threshold =
+      (capacity * BigInt(stock.recoverThresholdPercent ?? 0)) / 100n;
+    if (stock.growthMode === 'dormant' && amount !== 0n) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A dormant stock must be empty',
+        path: ['growthMode'],
+      });
+    }
+    if (
+      stock.growthMode === 'recovering' &&
+      (amount === 0n || amount >= threshold)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A recovering stock must be positive and below its threshold',
+        path: ['growthMode'],
+      });
+    }
+    if (stock.growthMode === 'normal' && amount < threshold) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A normal stock must reach its recovery threshold',
+        path: ['growthMode'],
       });
     }
   });
@@ -132,6 +189,28 @@ export type WorldPlayerRelationViewV1 = z.infer<
   typeof WorldPlayerRelationViewV1Schema
 >;
 
+export const WORLD_AHE_STORY_MODES = ['pinned', 'suppressed'] as const;
+
+export const WorldPlayerAheStoryViewV1Schema = z.strictObject({
+  storyId: z.string().trim().min(1).max(80),
+  beatId: z.string().trim().min(1).max(80),
+  mode: z.enum(WORLD_AHE_STORY_MODES),
+});
+
+export type WorldPlayerAheStoryViewV1 = z.infer<
+  typeof WorldPlayerAheStoryViewV1Schema
+>;
+
+/** The authored, player-visible step of Ahe's daily ferry route. */
+export const WorldPlayerAheRouteViewV1Schema = z.strictObject({
+  stepId: z.string().trim().min(1).max(96),
+  text: z.string().trim().min(1).max(200),
+});
+
+export type WorldPlayerAheRouteViewV1 = z.infer<
+  typeof WorldPlayerAheRouteViewV1Schema
+>;
+
 export const WorldPlayerAheViewV1Schema = z.strictObject({
   version: z.literal(1),
   npcId: WorldStableIdSchema,
@@ -140,6 +219,8 @@ export const WorldPlayerAheViewV1Schema = z.strictObject({
   location: WorldPlayerPlaceRefV1Schema,
   present: z.boolean(),
   relation: WorldPlayerRelationViewV1Schema,
+  story: WorldPlayerAheStoryViewV1Schema.optional(),
+  route: WorldPlayerAheRouteViewV1Schema.optional(),
 });
 
 export type WorldPlayerAheViewV1 = z.infer<typeof WorldPlayerAheViewV1Schema>;
@@ -177,6 +258,10 @@ export const WorldPlayerCacheViewV1Schema = z
     revision: WorldRevisionSchema,
     discoveredAt: z.iso.datetime({ offset: true }),
     claimedByCurrentPlayer: z.boolean(),
+    /** Absolute world tick by which an available cache is claimed or decays. */
+    decayDueWorldTick: WorldTickSchema.optional(),
+    /** Absolute world tick of a third-party claim or decay; players' own claims have none. */
+    statusChangedWorldTick: WorldTickSchema.optional(),
   })
   .superRefine((cache, ctx) => {
     if (cache.claimedByCurrentPlayer && cache.status !== 'claimed') {
@@ -184,6 +269,23 @@ export const WorldPlayerCacheViewV1Schema = z
         code: 'custom',
         message: 'Only a claimed cache can belong to the current player',
         path: ['claimedByCurrentPlayer'],
+      });
+    }
+    if (cache.decayDueWorldTick !== undefined && cache.status !== 'available') {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Only an available cache has a decay deadline',
+        path: ['decayDueWorldTick'],
+      });
+    }
+    if (
+      cache.statusChangedWorldTick !== undefined &&
+      cache.status === 'available'
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'An available cache has not changed status yet',
+        path: ['statusChangedWorldTick'],
       });
     }
   });
@@ -206,11 +308,11 @@ export const WorldPlayerFactViewV1Schema = z.strictObject({
   kind: z.enum(WORLD_PLAYER_FACT_KINDS),
   source: z.enum(WORLD_PLAYER_FACT_SOURCES),
   text: z.string().trim().min(1).max(300),
+  /** The single newest world change the place lead should surface first. */
+  emphasis: z.literal('change').optional(),
 });
 
-export type WorldPlayerFactViewV1 = z.infer<
-  typeof WorldPlayerFactViewV1Schema
->;
+export type WorldPlayerFactViewV1 = z.infer<typeof WorldPlayerFactViewV1Schema>;
 
 export const WORLD_PLAYER_ACTION_KEYS = [
   'harvest',
@@ -278,12 +380,24 @@ export type WorldPlaceActionViewV1 = z.infer<
   typeof WorldPlaceActionViewV1Schema
 >;
 
+/** Present only while the automatic world clock is enabled. */
+export const WorldPlayerClockViewV1Schema = z.strictObject({
+  tickIntervalMs: z.number().int().positive().max(2_592_000_000),
+  /** Wall-clock instant of the next automatic world tick; absent before the anchor is initialized. */
+  nextTickAt: z.iso.datetime({ offset: true }).optional(),
+});
+
+export type WorldPlayerClockViewV1 = z.infer<
+  typeof WorldPlayerClockViewV1Schema
+>;
+
 export const WorldPlayerPlaceViewV1Schema = z
   .strictObject({
     version: z.literal(1),
     worldId: WorldWorldIdSchema,
     worldRevision: WorldRevisionSchema,
     worldTick: WorldTickSchema,
+    clock: WorldPlayerClockViewV1Schema.optional(),
     place: z.strictObject({
       placeId: WorldPlayerPlaceIdSchema,
       displayName: z.string().trim().min(1).max(64),
@@ -321,6 +435,52 @@ export const WorldPlayerPlaceViewV1Schema = z
         path: ['actions'],
       });
     }
+    const changeFacts = view.facts.filter((fact) => fact.emphasis === 'change');
+    if (changeFacts.length > 1) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A place view leads with at most one world change',
+        path: ['facts'],
+      });
+    }
+    if (view.ahe.present && view.ahe.location.placeId !== view.place.placeId) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A present NPC must stand in the viewed place',
+        path: ['ahe', 'present'],
+      });
+    }
+    if (view.ahe.story?.mode === 'suppressed') {
+      if (view.ahe.present) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'A suppressed story hides the environmental NPC',
+          path: ['ahe', 'present'],
+        });
+      }
+      if (view.ahe.route !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'A suppressed story hides the environmental route',
+          path: ['ahe', 'route'],
+        });
+      }
+    }
+    if (view.ahe.story?.mode === 'pinned' && view.ahe.route !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A pinned story replaces the environmental route',
+        path: ['ahe', 'route'],
+      });
+    }
+    const relation = view.actions.find((action) => action.key === 'relation');
+    if (relation?.enabled && (!view.ahe.present || view.ahe.story)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'The relation action requires an unpinned, present NPC',
+        path: ['actions'],
+      });
+    }
   });
 
 export type WorldPlayerPlaceViewV1 = z.infer<
@@ -339,9 +499,7 @@ export const WorldHarvestRequestV1Schema = z.strictObject({
   expectedStockRevision: WorldRevisionSchema,
 });
 
-export type WorldHarvestRequestV1 = z.infer<
-  typeof WorldHarvestRequestV1Schema
->;
+export type WorldHarvestRequestV1 = z.infer<typeof WorldHarvestRequestV1Schema>;
 
 export const WorldCacheSearchRequestV1Schema = z.strictObject({
   ...WorldPlayerMutationRequestShape,
@@ -362,6 +520,8 @@ export type WorldCacheClaimRequestV1 = z.infer<
 
 export const WorldAheRelationRefreshRequestV1Schema = z.strictObject({
   ...WorldPlayerMutationRequestShape,
+  /** The place the player is standing in when asking Ahe to talk. */
+  placeId: WorldPlayerPlaceIdSchema,
 });
 
 export type WorldAheRelationRefreshRequestV1 = z.infer<

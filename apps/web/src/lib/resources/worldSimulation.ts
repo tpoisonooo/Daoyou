@@ -209,6 +209,7 @@ export async function claimWorldCache(
 }
 
 export async function refreshWorldAheRelation(input: {
+  placeId: WorldPlayerPlaceId;
   expectedWorldRevision: number;
 }): Promise<WorldActionFeedback> {
   const { data, replayed } = await postWorldMutation<unknown>(
@@ -235,6 +236,16 @@ export type WorldPlaceQuery = {
   reload(): Promise<void>;
 };
 
+export type WorldPlacePollOptions = {
+  /** Poll interval while the place drawer stays mounted. */
+  pollMs?: number;
+  /** Lets the controller skip polls while a mutation is in flight. */
+  shouldPoll?: () => boolean;
+};
+
+/** World days are short; a minute keeps the drawer close to the clock rhythm. */
+export const WORLD_PLACE_POLL_MS = 60_000;
+
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : '此地信息读取失败';
 }
@@ -242,29 +253,41 @@ function errorMessage(error: unknown) {
 export function useWorldPlace(
   placeId: WorldPlayerPlaceId,
   enabled = true,
+  options?: WorldPlacePollOptions,
 ): WorldPlaceQuery {
   const [status, setStatus] = useState<WorldPlaceQuery['status']>('loading');
   const [data, setData] = useState<WorldPlayerPlaceViewV1>();
   const [error, setError] = useState<string>();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const sequence = useRef(0);
+  const hasData = useRef(false);
+  const shouldPoll = useRef(options?.shouldPoll);
 
-  const fetchAndStore = useCallback(async () => {
-    const current = ++sequence.current;
-    try {
-      const view = await fetchWorldPlace(placeId);
-      if (current !== sequence.current) return;
-      setData(view);
-      setError(undefined);
-      setStatus('ready');
-    } catch (caught) {
-      if (current !== sequence.current) return;
-      setError(errorMessage(caught));
-      setStatus('error');
-    } finally {
-      if (current === sequence.current) setIsRefreshing(false);
-    }
-  }, [placeId]);
+  useEffect(() => {
+    shouldPoll.current = options?.shouldPoll;
+  }, [options?.shouldPoll]);
+
+  const fetchAndStore = useCallback(
+    async (silent = false) => {
+      const current = ++sequence.current;
+      try {
+        const view = await fetchWorldPlace(placeId);
+        if (current !== sequence.current) return;
+        hasData.current = true;
+        setData(view);
+        setError(undefined);
+        setStatus('ready');
+      } catch (caught) {
+        if (current !== sequence.current) return;
+        if (silent && hasData.current) return;
+        setError(errorMessage(caught));
+        setStatus('error');
+      } finally {
+        if (current === sequence.current) setIsRefreshing(false);
+      }
+    },
+    [placeId],
+  );
 
   const reload = useCallback(() => {
     setStatus((previous) => (previous === 'error' ? 'loading' : previous));
@@ -286,6 +309,26 @@ export function useWorldPlace(
     };
   }, [enabled, fetchAndStore]);
 
+  useEffect(() => {
+    if (!enabled || !options?.pollMs) return;
+    const poll = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (shouldPoll.current && !shouldPoll.current()) return;
+      void fetchAndStore(true);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') poll();
+    };
+    const timer = window.setInterval(poll, options.pollMs);
+    window.addEventListener('focus', poll);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', poll);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [enabled, options?.pollMs, fetchAndStore]);
+
   return { status, data, error, isRefreshing, reload };
 }
 
@@ -305,10 +348,13 @@ export function useWorldPlaceController(
   placeId: WorldPlayerPlaceId,
   enabled = true,
 ) {
-  const query = useWorldPlace(placeId, enabled);
+  const pending = useRef(false);
+  const query = useWorldPlace(placeId, enabled, {
+    pollMs: WORLD_PLACE_POLL_MS,
+    shouldPoll: () => !pending.current,
+  });
   const [pendingAction, setPendingAction] = useState<string>();
   const [feedback, setFeedback] = useState<WorldActionFeedback>();
-  const pending = useRef(false);
   const mounted = useRef(true);
   const dataRef = useRef<WorldPlayerPlaceViewV1 | undefined>(query.data);
   const reloadRef = useRef(query.reload);
@@ -419,6 +465,7 @@ export function useWorldPlaceController(
       if (!view || !action) return;
       return run('relation', () =>
         refreshWorldAheRelation({
+          placeId,
           expectedWorldRevision: action.expectedWorldRevision,
         }),
       );

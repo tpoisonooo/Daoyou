@@ -37,6 +37,59 @@ function stockPercent(stock: WorldPlayerStockViewV1) {
   return Math.min(100, Math.max(0, (stockAmount(stock) / capacity) * 100));
 }
 
+const GROWTH_MODE_LABELS = {
+  normal: '正常生长',
+  recovering: '恢复中',
+  dormant: '枯竭',
+} as const;
+
+function worldDayNumber(tick: number) {
+  return tick + 1;
+}
+
+function clockHint(clock: WorldPlayerPlaceViewV1['clock']) {
+  if (!clock?.nextTickAt) return undefined;
+  const next = new Date(clock.nextTickAt);
+  if (Number.isNaN(next.getTime())) return undefined;
+  const time = new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(next);
+  return `下一日约 ${time}`;
+}
+
+function afterHarvestGrowthMode(
+  stock: WorldPlayerStockViewV1,
+  harvest: number,
+) {
+  if (!stock.growthMode || stock.recoverThresholdPercent === undefined) {
+    return undefined;
+  }
+  const capacity = Number(stock.capacity);
+  const after = Math.max(0, stockAmount(stock) - harvest);
+  if (!Number.isFinite(capacity) || capacity <= 0) return undefined;
+  if (after === 0) return 'dormant' as const;
+  const threshold = (capacity * stock.recoverThresholdPercent) / 100;
+  return after < threshold ? ('recovering' as const) : ('normal' as const);
+}
+
+function cacheDeadlineText(cache: WorldPlayerCacheViewV1, worldTick: number) {
+  if (cache.status !== 'available' || cache.decayDueWorldTick === undefined) {
+    return undefined;
+  }
+  const remaining = cache.decayDueWorldTick - worldTick;
+  return remaining > 0
+    ? `还剩 ${remaining} 个世界日；无人认领会朽坏或被镇民取走。`
+    : '今日再无人认领，就会朽坏或被镇民取走。';
+}
+
+function cacheChangedText(cache: WorldPlayerCacheViewV1) {
+  return cache.statusChangedWorldTick === undefined
+    ? ''
+    : `（世界第 ${worldDayNumber(cache.statusChangedWorldTick)} 日）`;
+}
+
 function actionFor(
   actions: readonly WorldPlaceActionViewV1[],
   key: WorldPlayerActionKey,
@@ -72,19 +125,36 @@ function relationPercent(score: number) {
 function StockRow({ stock }: { stock: WorldPlayerStockViewV1 }) {
   return (
     <div>
-      <p className="text-ink text-sm">
-        {stock.displayName} {numberText(stock.amount)}
-        <span className="text-ink-secondary">
-          {' / '}
-          {numberText(stock.capacity)}
+      <p className="text-ink flex flex-wrap items-baseline gap-x-2 text-sm">
+        <span>
+          {stock.displayName} {numberText(stock.amount)}
+          <span className="text-ink-secondary">
+            {' / '}
+            {numberText(stock.capacity)}
+          </span>
         </span>
+        {stock.growthMode ? (
+          <span
+            className={
+              stock.growthMode === 'normal'
+                ? 'text-ink-secondary text-xs'
+                : 'text-crimson text-xs'
+            }
+          >
+            {GROWTH_MODE_LABELS[stock.growthMode]}
+          </span>
+        ) : null}
       </p>
       <div
         aria-hidden="true"
         className="bg-ink/10 mt-1 h-1 w-full overflow-hidden"
       >
         <div
-          className="bg-teal h-1"
+          className={
+            stock.growthMode && stock.growthMode !== 'normal'
+              ? 'bg-crimson h-1'
+              : 'bg-teal h-1'
+          }
           style={{ width: `${stockPercent(stock)}%` }}
         />
       </div>
@@ -94,12 +164,14 @@ function StockRow({ stock }: { stock: WorldPlayerStockViewV1 }) {
 
 function CacheSection({
   cache,
+  worldTick,
   actions,
   pendingAction,
   readOnly,
   onClaim,
 }: {
   cache: WorldPlayerCacheViewV1;
+  worldTick: number;
   actions: readonly WorldPlaceActionViewV1[];
   pendingAction?: string;
   readOnly: boolean;
@@ -111,6 +183,8 @@ function CacheSection({
   );
   const sourceName = cache.source.displayName;
   const displayName = `${sourceName}的遗物`;
+  const deadline = cacheDeadlineText(cache, worldTick);
+  const changed = cacheChangedText(cache);
   return (
     <section aria-label={displayName} className="border-ink/10 border-t pt-3">
       <h3 className="text-ink text-sm font-semibold">{displayName}</h3>
@@ -134,6 +208,9 @@ function CacheSection({
           认领会一次取走全部物品；背包不足时不会扣下任何一件。
         </p>
       ) : null}
+      {deadline ? (
+        <p className="text-crimson mt-1 text-xs leading-5">{deadline}</p>
+      ) : null}
       {cache.status === 'available' ? (
         claim ? (
           <InkButton
@@ -154,11 +231,11 @@ function CacheSection({
         <p className="text-ink-secondary mt-2 text-xs leading-5">
           {cache.claimedByCurrentPlayer
             ? '你已认领了这处遗物。'
-            : '遗物已被取走。'}
+            : `遗物已被取走${changed}。`}
         </p>
       ) : (
         <p className="text-ink-secondary mt-2 text-xs leading-5">
-          遗物已经腐坏散失。
+          遗物已经朽坏散失{changed}。
         </p>
       )}
       {cache.status === 'available' &&
@@ -201,6 +278,19 @@ function HarvestSection({
 
   const remaining = Math.min(amount, amountAvailable);
   const after = afterHarvest(stock.amount, remaining);
+  const afterMode = afterHarvestGrowthMode(stock, remaining);
+  const modeChange =
+    stock.growthMode !== undefined && afterMode !== stock.growthMode;
+  const transitionText =
+    modeChange && afterMode === 'dormant'
+      ? `采空后将进入 ${stock.dormantDays} 日枯竭期，期间不再生长。`
+      : modeChange && afterMode === 'recovering'
+        ? `采后低于容量的 ${stock.recoverThresholdPercent}%，将转入恢复期，${stock.recoveringDays} 日内再生减半。`
+        : stock.growthMode === 'recovering'
+          ? `正在恢复：${stock.recoveringDays} 日内再生减半。`
+          : stock.growthMode === 'dormant'
+            ? `枯竭中：${stock.dormantDays} 日内不再生长。`
+            : undefined;
   const anyPending = Boolean(pendingAction);
   const pending = pendingAction?.startsWith('harvest') === true;
 
@@ -217,6 +307,17 @@ function HarvestSection({
       <p className="text-ink-secondary mt-1 text-xs leading-5">
         采后约剩 {numberText(after)} 份 · 背包需有空位，不足时不会扣除存量
       </p>
+      {transitionText ? (
+        <p
+          className={
+            modeChange
+              ? 'text-crimson mt-1 text-xs leading-5'
+              : 'text-ink-secondary mt-1 text-xs leading-5'
+          }
+        >
+          {transitionText}
+        </p>
+      ) : null}
       {amountAvailable > 0 ? (
         <div
           role="group"
@@ -249,10 +350,18 @@ function HarvestSection({
         <p className="text-ink-secondary mt-1 text-xs leading-5">
           {action.disabledReason}
         </p>
-      ) : stock.recoverThresholdPercent !== undefined ? (
+      ) : !transitionText && stock.recoverThresholdPercent !== undefined ? (
         <p className="text-ink-secondary mt-1 text-xs leading-5">
-          存量低于容量的 {numberText(stock.recoverThresholdPercent)}%
-          会进入恢复期。
+          存量低于容量的 {numberText(stock.recoverThresholdPercent)}% 会转薄
+          {stock.dormantDays === undefined ? (
+            '。'
+          ) : (
+            <>
+              {'；采空会进入 '}
+              {numberText(stock.dormantDays)}
+              {' 日枯竭期。'}
+            </>
+          )}
         </p>
       ) : null}
     </section>
@@ -290,17 +399,20 @@ function AheSection({
   view,
   pendingAction,
   readOnly,
+  showLocation,
   onRefresh,
 }: {
   view: WorldPlayerPlaceViewV1;
   pendingAction?: string;
   readOnly: boolean;
+  showLocation: boolean;
   onRefresh(): void;
 }) {
   const ahe = view.ahe;
-  if (!ahe.present) return null;
   const relation = ahe.relation;
   const action = gateAction(actionFor(view.actions, 'relation'), readOnly);
+  const story = ahe.story;
+  if (!ahe.present && !story && !action) return null;
   const statusLabel =
     ahe.status === 'active'
       ? undefined
@@ -316,18 +428,41 @@ function AheSection({
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h3 className="text-ink text-sm font-semibold">{ahe.displayName}</h3>
-        {statusLabel ? (
+        {story ? (
+          <span className="text-crimson text-xs">剧情中</span>
+        ) : statusLabel ? (
           <span className="text-crimson text-xs">{statusLabel}</span>
+        ) : ahe.present ? (
+          <span className="text-ink-secondary text-xs">今日船期</span>
+        ) : showLocation ? (
+          <span className="text-ink-secondary text-xs">
+            {ahe.location.displayName
+              ? `在${ahe.location.displayName}`
+              : '在别处'}
+          </span>
         ) : null}
       </div>
-      {relation.persisted ? (
-        <RelationSummary relation={relation} />
-      ) : (
+      {story ? (
         <p className="text-ink-secondary mt-1 text-xs leading-5">
-          尚未结下交情。
+          {story.mode === 'pinned'
+            ? '主线这一幕里阿禾在等，过了这一幕才谈日常。'
+            : '主线剧情中，阿禾的日常船期与招呼暂不显示。'}
         </p>
-      )}
-      {action ? (
+      ) : ahe.present && ahe.route ? (
+        <p className="text-ink-secondary mt-1 text-xs leading-5">
+          今日船期：{ahe.route.text}
+        </p>
+      ) : null}
+      {!story ? (
+        relation.persisted ? (
+          <RelationSummary relation={relation} />
+        ) : (
+          <p className="text-ink-secondary mt-1 text-xs leading-5">
+            尚未结下交情。
+          </p>
+        )
+      ) : null}
+      {!story && action ? (
         <InkButton
           className="mt-2 min-h-11 whitespace-normal"
           variant="outline"
@@ -338,68 +473,7 @@ function AheSection({
           {action.label}
         </InkButton>
       ) : null}
-      {action && !action.enabled && action.disabledReason ? (
-        <p className="text-ink-secondary mt-1 text-xs leading-5">
-          {action.disabledReason}
-        </p>
-      ) : null}
-    </section>
-  );
-}
-
-function AheMemorySection({
-  view,
-  pendingAction,
-  readOnly,
-  showLocation,
-  onRefresh,
-}: {
-  view: WorldPlayerPlaceViewV1;
-  pendingAction?: string;
-  readOnly: boolean;
-  showLocation: boolean;
-  onRefresh(): void;
-}) {
-  const ahe = view.ahe;
-  const action = gateAction(actionFor(view.actions, 'relation'), readOnly);
-  if (ahe.present || !action) return null;
-  const statusLabel =
-    ahe.status === 'active'
-      ? null
-      : ahe.status === 'dead'
-        ? '已故'
-        : ahe.status === 'missing'
-          ? '失踪'
-          : '已离开';
-  return (
-    <section
-      aria-label={ahe.displayName}
-      className="border-ink/10 border-t pt-3"
-    >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h3 className="text-ink text-sm font-semibold">{ahe.displayName}</h3>
-        {showLocation ? (
-          <span className="text-ink-secondary text-xs">
-            {statusLabel ??
-              (ahe.location.displayName
-                ? `在${ahe.location.displayName}`
-                : '在别处')}
-          </span>
-        ) : null}
-      </div>
-      {ahe.relation.persisted ? (
-        <RelationSummary relation={ahe.relation} />
-      ) : null}
-      <InkButton
-        className="mt-2 min-h-11 whitespace-normal"
-        variant="outline"
-        pending={pendingAction === 'relation'}
-        disabled={Boolean(pendingAction) || !action.enabled}
-        onClick={onRefresh}
-      >
-        {action.label}
-      </InkButton>
-      {!action.enabled && action.disabledReason ? (
+      {!story && action && !action.enabled && action.disabledReason ? (
         <p className="text-ink-secondary mt-1 text-xs leading-5">
           {action.disabledReason}
         </p>
@@ -470,8 +544,9 @@ export function WorldPlacePanel({
       fact.text.includes(`${population.size}/${population.capacity}`),
     );
   const aheFact = (fact: WorldPlayerPlaceViewV1['facts'][number]) =>
-    fact.text.startsWith(`${view.ahe.displayName}在`) ||
-    fact.text.startsWith(`${view.ahe.displayName}不`);
+    fact.source === 'story' ||
+    fact.text.startsWith(view.ahe.displayName) ||
+    fact.text.startsWith('剧情中');
   const harvestRuleFact = (fact: WorldPlayerPlaceViewV1['facts'][number]) =>
     Boolean(
       harvest &&
@@ -481,38 +556,22 @@ export function WorldPlacePanel({
           fact.text.includes(`${stock.recoverThresholdPercent}%`) &&
           fact.text.includes('容量'))),
     );
-  const publicFacts = view.facts.filter(
-    (fact) => fact.kind === 'public' && fact.source !== 'relation',
+  const changeFact = view.facts.find((fact) => fact.emphasis === 'change');
+  const insightFact = view.facts.find(
+    (fact) => fact.source === 'content' && !aheFact(fact),
   );
-  const discoveryFact = view.facts.find(
-    (fact) => fact.kind === 'own' && fact.source === 'discovery',
-  );
-  const placeInsightFact =
-    publicFacts.find(
-      (fact) =>
-        !stockFact(fact) &&
-        !populationFact(fact) &&
-        !aheFact(fact) &&
-        !harvestRuleFact(fact),
-    ) ?? undefined;
-  const aheLocationFact = publicFacts.find(
-    (fact) =>
-      fact.source === 'content' &&
-      fact.text.startsWith(`${view.ahe.displayName}在`) &&
-      view.ahe.location.displayName !== '' &&
-      fact.text.includes(view.ahe.location.displayName),
-  );
-  const leadFact =
-    discoveryFact ??
-    placeInsightFact ??
-    (!view.ahe.present ? aheLocationFact : undefined);
+  const leadFact = changeFact ?? insightFact;
+  const leadTone =
+    changeFact &&
+    (changeFact.source === 'discovery' || changeFact.source === 'world')
+      ? 'text-crimson'
+      : 'text-ink';
+  const aheLeadFact = leadFact !== undefined && aheFact(leadFact);
   const otherFacts = view.facts.filter((fact) => {
     if (fact === leadFact) return false;
     if (fact.source === 'relation' || fact.source === 'discovery') return false;
+    if (fact.source === 'story' || aheFact(fact)) return false;
     if (stockFact(fact) || populationFact(fact)) return false;
-    if ((view.ahe.present || Boolean(relationAction)) && aheFact(fact)) {
-      return false;
-    }
     if (harvestRuleFact(fact)) return false;
     return true;
   });
@@ -520,21 +579,22 @@ export function WorldPlacePanel({
     (harvest && stock) || showSearch || claimableCache || relationAction,
   );
   const hasDetails =
-    otherFacts.length > 0 ||
-    view.populations.length > 0 ||
-    (!view.ahe.present && !relationAction) ||
-    !hasActionSection;
+    otherFacts.length > 0 || view.populations.length > 0 || !hasActionSection;
+  const clock = clockHint(view.clock);
 
   return (
     <section aria-label="此地动态" className="space-y-4">
       <div className="space-y-2">
-        <h3
-          className={
-            discoveryFact
-              ? 'text-crimson text-sm leading-6 font-semibold'
-              : 'text-ink text-sm leading-6 font-semibold'
-          }
-        >
+        <p className="text-ink-secondary text-xs leading-5">
+          世界第 {numberText(worldDayNumber(view.worldTick))} 日
+          {view.clock ? (
+            <>
+              {' · '}
+              {clock ?? '世界时钟推进中'}
+            </>
+          ) : null}
+        </p>
+        <h3 className={`${leadTone} text-sm leading-6 font-semibold`}>
           {leadFact?.text ?? '此处暂无新的动静。'}
         </h3>
         {view.stocks.map((item) => (
@@ -605,6 +665,7 @@ export function WorldPlacePanel({
         <CacheSection
           key={cache.cacheId}
           cache={cache}
+          worldTick={view.worldTick}
           actions={view.actions}
           pendingAction={controller.pendingAction}
           readOnly={readOnly}
@@ -616,14 +677,7 @@ export function WorldPlacePanel({
         view={view}
         pendingAction={controller.pendingAction}
         readOnly={readOnly}
-        onRefresh={() => void controller.refreshRelation()}
-      />
-
-      <AheMemorySection
-        view={view}
-        pendingAction={controller.pendingAction}
-        readOnly={readOnly}
-        showLocation={leadFact !== aheLocationFact}
+        showLocation={!aheLeadFact}
         onRefresh={() => void controller.refreshRelation()}
       />
 
@@ -659,22 +713,6 @@ export function WorldPlacePanel({
                   ))}
                 </ul>
               </div>
-            ) : null}
-            {!view.ahe.present && !relationAction ? (
-              <p className="text-ink-secondary">
-                {view.ahe.displayName}：
-                {view.ahe.status === 'active'
-                  ? '尚在别处'
-                  : view.ahe.status === 'dead'
-                    ? '已故'
-                    : view.ahe.status === 'missing'
-                      ? '失踪'
-                      : '已离开'}
-                {view.ahe.location.displayName
-                  ? `，此刻在${view.ahe.location.displayName}`
-                  : null}
-                。
-              </p>
             ) : null}
             {!hasActionSection ? (
               <p className="text-ink-secondary">此刻没有可执行的动作。</p>
