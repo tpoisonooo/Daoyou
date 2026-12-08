@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import * as publicWorldSimulation from '../public/world-simulation.js';
+import { worldMutationProgramHashInput } from './canonical.js';
 import {
   WORLD_MUTATION_OP_KINDS,
   WorldMutationProgramV1Schema,
   WorldNpcMoveOperationSchema,
+  WorldStockSettleOperationSchema,
 } from './program.js';
 
 const ferry = {
@@ -56,6 +58,7 @@ const validOps = [
     growthRuleId: 'growth.baishui-reed',
     amount: '100',
   },
+  { op: 'stock.settle', stock: herbAtFerry, expectedRevision: 2 },
   {
     op: 'stock.transfer',
     from: ferryHerbAccount,
@@ -169,6 +172,7 @@ describe('world mutation program', () => {
       'assert.stockAtLeast',
       'assert.cacheAvailable',
       'stock.grow',
+      'stock.settle',
       'stock.transfer',
       'population.transition',
       'cache.create',
@@ -520,6 +524,37 @@ describe('world mutation program', () => {
         ],
       }).success,
     ).toBe(true);
+  });
+
+  it('accepts a strict stock settlement op and canonicalizes its hash input', () => {
+    const settle = {
+      op: 'stock.settle',
+      stock: herbAtFerry,
+      expectedRevision: 2,
+    };
+    expect(WorldStockSettleOperationSchema.parse(settle)).toEqual(settle);
+    expect(publicWorldSimulation.WorldStockSettleOperationSchema).toBe(
+      WorldStockSettleOperationSchema,
+    );
+    expect(
+      worldMutationProgramHashInput(
+        WorldMutationProgramV1Schema.parse(programWith([settle])),
+      ),
+    ).toBe(
+      '{"kind":"world.mutation.program","ops":[{"expectedRevision":2,"op":"stock.settle","stock":{"location":{"areaId":"TN_YUE_01","kind":"area","placeId":"baishui-ferry"},"resourceId":"herb.baishui"}}],"version":1}',
+    );
+    for (const op of [
+      { ...settle, amount: '1' },
+      { ...settle, reason: 'harvest' },
+      { ...settle, expectedRevision: -1 },
+      { ...settle, stock: undefined },
+      { ...settle, extra: true },
+      { ...settle, stock: { resourceId: 'herb.baishui' } },
+    ]) {
+      expect(() =>
+        WorldMutationProgramV1Schema.parse(programWith([op])),
+      ).toThrow();
+    }
   });
 
   it('rejects invalid schedule and assertion revisions', () => {

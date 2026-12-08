@@ -28,6 +28,7 @@ import {
 
 export const WORLD_FACT_KINDS = [
   'stock.grown',
+  'stock.settled',
   'stock.transferred',
   'population.transitioned',
   'cache.created',
@@ -46,6 +47,28 @@ export const WorldStockGrownFactSchema = z.strictObject({
   amount: WorldPositiveAmountSchema,
   amountAfter: WorldAmountSchema,
 });
+
+/**
+ * Records that a full stock's settlement cursor advanced from one world day to
+ * another with no stock or ledger movement, so a later harvest cannot grow the
+ * whole held window in one burst.
+ */
+export const WorldStockSettledFactSchema = z
+  .strictObject({
+    kind: z.literal('stock.settled'),
+    stock: WorldStockRefSchema,
+    fromTick: WorldTickSchema,
+    toTick: WorldTickSchema,
+  })
+  .superRefine((settle, ctx) => {
+    if (settle.toTick < settle.fromTick) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A stock settlement cannot move its cursor backwards',
+        path: ['toTick'],
+      });
+    }
+  });
 
 export const WorldStockTransferredFactSchema = z
   .strictObject({
@@ -154,6 +177,7 @@ export const WorldScheduleCreatedFactSchema = z.strictObject({
 
 export const WorldFactV1Schema = z.discriminatedUnion('kind', [
   WorldStockGrownFactSchema,
+  WorldStockSettledFactSchema,
   WorldStockTransferredFactSchema,
   WorldPopulationTransitionedFactSchema,
   WorldCacheCreatedFactSchema,
