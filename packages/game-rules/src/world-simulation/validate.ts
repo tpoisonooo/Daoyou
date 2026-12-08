@@ -49,6 +49,7 @@ export const WORLD_SIMULATION_V1_ALLOWED_OPS = [
   'cache.create',
   'cache.claim',
   'cache.decay',
+  'npc.move',
   'npc.terminal',
   'relation.upsert',
   'doctrine.revise',
@@ -82,6 +83,7 @@ export const WORLD_SIMULATION_BUDGETS_V1: WorldSimulationBudgetsV1 = {
     'cache.create': 8,
     'cache.claim': 8,
     'cache.decay': 8,
+    'npc.move': 8,
     'npc.terminal': 8,
     'relation.upsert': 16,
     'doctrine.revise': 8,
@@ -287,6 +289,18 @@ function checkActorAuthority(
         'Only the world can decay an abandoned cache',
         context,
       );
+    case 'npc.move':
+      // The catalog has no NPC-to-faction ownership relation, so patrol
+      // movement is proposed by the world or by the NPC itself.
+      return isWorldActor(actor, catalogIndex.catalog.worldId) ||
+        worldActorKey(op.npc) === worldActorKey(actor)
+        ? null
+        : createWorldSimulationRejection(
+            'validation',
+            'unauthorized_actor',
+            'Only the world or the NPC itself can move an NPC',
+            context,
+          );
     case 'npc.terminal':
       return isWorldActor(actor, catalogIndex.catalog.worldId) ||
         worldActorKey(op.npc) === worldActorKey(actor)
@@ -639,6 +653,32 @@ function checkCacheClaim(
   return null;
 }
 
+function checkNpcMove(
+  op: Extract<WorldMutationOperation, { op: 'npc.move' }>,
+  opIndex: number,
+  actor: WorldActorRef,
+  catalogIndex: WorldSimulationCatalogIndex,
+): WorldSimulationRejection | null {
+  if (!catalogIndex.actorKeys.has(worldActorKey(op.npc))) {
+    return reject(
+      'unknown_actor',
+      `Unknown moving actor ${worldActorKey(op.npc)}`,
+      op,
+      opIndex,
+    );
+  }
+  if (!catalogIndex.locationKeys.has(worldLocationKey(op.fromLocation))) {
+    return reject('unknown_location', 'Unknown move origin', op, opIndex);
+  }
+  if (!catalogIndex.locationKeys.has(worldLocationKey(op.toLocation))) {
+    return reject('unknown_location', 'Unknown move destination', op, opIndex);
+  }
+  return checkWorldEvidenceRefs(actor, op.evidenceRefs, catalogIndex, {
+    opIndex,
+    op: op.op,
+  });
+}
+
 function checkNpcTerminal(
   op: Extract<WorldMutationOperation, { op: 'npc.terminal' }>,
   opIndex: number,
@@ -773,6 +813,8 @@ function checkStaticOperation(
       return checkCacheClaim(op, opIndex, catalogIndex);
     case 'cache.decay':
       return null;
+    case 'npc.move':
+      return checkNpcMove(op, opIndex, actor, catalogIndex);
     case 'npc.terminal':
       return checkNpcTerminal(op, opIndex, actor, catalogIndex);
     case 'relation.upsert':
@@ -810,6 +852,7 @@ function checkProgramBudgets(
   let cacheItems = 0;
   const cacheIds = new Set<string>();
   const decayedCacheIds = new Set<string>();
+  const movedNpcKeys = new Set<string>();
   const terminalNpcKeys = new Set<string>();
   const scheduleIds = new Set<string>();
   const doctrineIds = new Set<string>();
@@ -875,6 +918,18 @@ function checkProgramBudgets(
         );
       }
       decayedCacheIds.add(op.cacheId);
+    }
+    if (op.op === 'npc.move') {
+      const npcKey = worldActorKey(op.npc);
+      if (movedNpcKeys.has(npcKey)) {
+        return reject(
+          'duplicate_identifier',
+          `NPC ${npcKey} moves more than once`,
+          op,
+          index,
+        );
+      }
+      movedNpcKeys.add(npcKey);
     }
     if (op.op === 'npc.terminal') {
       const npcKey = worldActorKey(op.npc);

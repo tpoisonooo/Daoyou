@@ -52,6 +52,7 @@ export function compactWorldFactRef(fact: WorldFactV1): WorldAppliedFactRefV1 {
     case 'cache.decayed':
       ref = fact.cacheId;
       break;
+    case 'npc.moved':
     case 'npc.terminated':
       ref = worldActorKey(fact.npc);
       break;

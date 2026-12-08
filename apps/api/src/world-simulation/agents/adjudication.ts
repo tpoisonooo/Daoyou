@@ -73,6 +73,36 @@ function checkTopLevelIntentEvidence(
   );
 }
 
+/**
+ * NPC movement cites observations exactly like terminal, relation and doctrine
+ * operations. The shared actor-view program check covers those operation kinds,
+ * so movement evidence is checked here against the same clipped allowlist.
+ */
+function checkNpcMoveEvidenceAgainstAllowlist(
+  program: WorldMutationProgramV1,
+  allowedKeys: ReadonlySet<string>,
+): string | null {
+  for (const [index, op] of program.ops.entries()) {
+    if (op.op !== 'npc.move') continue;
+    const issue = checkIntentEvidenceAgainstAllowlist(
+      op.evidenceRefs,
+      allowedKeys,
+    );
+    if (issue) return `Operation ${index} (${op.op}): ${issue}`;
+  }
+  return null;
+}
+
+function checkExecutableProgramEvidence(
+  program: WorldMutationProgramV1,
+  allowedKeys: ReadonlySet<string>,
+): string | null {
+  return (
+    checkProgramEvidenceAgainstAllowlist(program, allowedKeys) ??
+    checkNpcMoveEvidenceAgainstAllowlist(program, allowedKeys)
+  );
+}
+
 function programOpKey(op: WorldMutationProgramV1['ops'][number]): string {
   return canonicalizeWorldSimulationJson(op);
 }
@@ -425,7 +455,7 @@ export class WorldSimulationHeavenService {
           `Rules rejected ${validation.rejection.code}: ${validation.rejection.message}`,
         );
       }
-      const strictProgramIssue = checkProgramEvidenceAgainstAllowlist(
+      const strictProgramIssue = checkExecutableProgramEvidence(
         proposal.originalProgram,
         allowlist.keys,
       );
@@ -583,7 +613,7 @@ export class WorldSimulationHeavenService {
           `The adjudicated program failed rules validation: ${validation.rejection.code}: ${validation.rejection.message}`,
         );
       }
-      const strictProgramIssue = checkProgramEvidenceAgainstAllowlist(
+      const strictProgramIssue = checkExecutableProgramEvidence(
         program,
         allowlist.keys,
       );

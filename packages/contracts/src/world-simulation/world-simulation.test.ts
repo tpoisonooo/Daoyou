@@ -368,13 +368,19 @@ describe('world simulation subjects', () => {
     expect(
       WORLD_SIMULATION_MESSAGE_DEFINITIONS['world.simulation.wake'],
     ).toEqual({ version: 1, subject: WORLD_SIMULATION_WAKE_SUBJECT });
-    expect(WORLD_APPLIED_FACT_REF_KINDS).toHaveLength(10);
+    expect(WORLD_APPLIED_FACT_REF_KINDS).toHaveLength(11);
     expect(
       WorldAppliedFactRefV1Schema.parse({
         kind: 'stock.grown',
         ref: 'area/TN_YUE_01/baishui-ferry#herb.baijie-root',
       }).kind,
     ).toBe('stock.grown');
+    expect(
+      WorldAppliedFactRefV1Schema.parse({
+        kind: 'npc.moved',
+        ref: 'npc:ahe',
+      }).kind,
+    ).toBe('npc.moved');
     expect(
       WorldAppliedFactRefV1Schema.parse({
         kind: 'npc.terminated',
@@ -717,6 +723,20 @@ describe('compact applied fact publication', () => {
     expect(message.originalProgramHash).toBe(ORIGINAL_HASH);
     expect(message.adjudicatedProgramHash).toBe(REVISED_HASH);
     expect(message.toWorldRevision).toBe(message.fromWorldRevision + 1);
+  });
+
+  it('publishes an npc.moved compact reference by actor key', () => {
+    const message = parseWorldAppliedFactPublished({
+      ...appliedFactPublication,
+      factRefs: [{ kind: 'npc.moved', ref: 'npc:ahe' }],
+    });
+    expect(message.factRefs).toEqual([{ kind: 'npc.moved', ref: 'npc:ahe' }]);
+    expect(() =>
+      parseWorldAppliedFactPublished({
+        ...appliedFactPublication,
+        factRefs: [{ kind: 'npc.moved', ref: 'bad ref' }],
+      }),
+    ).toThrow();
   });
 
   it('truncates references at the cap while keeping the total count', () => {

@@ -689,6 +689,61 @@ function applyCacheCreate(
   return null;
 }
 
+function applyNpcMove(
+  op: Extract<WorldMutationProgramV1['ops'][number], { op: 'npc.move' }>,
+  opIndex: number,
+  context: ApplyContext,
+  working: WorkingState,
+): WorldSimulationRejection | null {
+  const opContext = { opIndex, op: op.op } as const;
+  const key = worldActorKey(op.npc);
+  const npcState = working.npcStates.get(key);
+  if (!npcState) {
+    return rejection(
+      'unknown_npc_state',
+      `No world state exists for ${key}`,
+      opContext,
+    );
+  }
+  if (npcState.status !== 'active') {
+    return rejection(
+      'npc_not_active',
+      `${key} is ${npcState.status}`,
+      opContext,
+    );
+  }
+  if (npcState.revision !== op.expectedRevision) {
+    return rejection(
+      'stale_npc_revision',
+      `NPC ${key} is at revision ${npcState.revision}`,
+      opContext,
+    );
+  }
+  if (
+    worldLocationKey(npcState.location) !== worldLocationKey(op.fromLocation)
+  ) {
+    return rejection(
+      'npc_location_mismatch',
+      `NPC ${key} is not at the move origin`,
+      opContext,
+    );
+  }
+  if (npcState.revision >= Number.MAX_SAFE_INTEGER) {
+    return rejection('revision_overflow', 'NPC revision overflow', opContext);
+  }
+  working.npcStates.set(key, { ...npcState, location: op.toLocation });
+  working.changedNpcStates.add(key);
+  working.facts.push({
+    kind: 'npc.moved',
+    npc: op.npc,
+    fromLocation: op.fromLocation,
+    toLocation: op.toLocation,
+    reason: op.reason,
+    evidenceRefs: op.evidenceRefs,
+  });
+  return null;
+}
+
 function applyNpcTerminal(
   op: Extract<WorldMutationProgramV1['ops'][number], { op: 'npc.terminal' }>,
   opIndex: number,
@@ -1151,6 +1206,8 @@ function applyOperation(
       return applyCacheClaim(op, opIndex, context, working);
     case 'cache.decay':
       return applyCacheDecay(op, opIndex, context, working);
+    case 'npc.move':
+      return applyNpcMove(op, opIndex, context, working);
     case 'npc.terminal':
       return applyNpcTerminal(op, opIndex, context, working);
     case 'relation.upsert':
