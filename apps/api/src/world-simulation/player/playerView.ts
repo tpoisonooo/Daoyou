@@ -64,7 +64,7 @@ import {
   type WorldStateAssembly,
 } from '../application/catalogState.js';
 import { buildWorldClockView } from '../application/clock.js';
-import { worldItemDisplayName } from './playerItems.js';
+import { worldCacheExteriorOf, worldItemDisplayName } from './playerItems.js';
 
 const HERB_RESOURCE_ID = BAISHUI_RESOURCE_IDS.herb;
 const HARVEST_MAX = Number(
@@ -488,25 +488,31 @@ function cacheViewOf(
   playerId: string,
   statusChangedWorldTick?: number,
 ): WorldPlayerCacheViewV1 {
+  const claimedByCurrentPlayer =
+    cache.claimedBy !== undefined &&
+    cache.claimedBy.kind === 'player' &&
+    cache.claimedBy.id === playerId;
   return {
     version: 1,
     cacheId: cache.cacheId,
-    source: {
-      actorId: cache.sourceActor.id,
-      displayName: displayNameOfActor(cache.sourceActor),
-    },
-    items: cache.items.map((item) => ({
-      itemId: item.itemId,
-      displayName: worldItemDisplayName(item.itemId),
-      quantity: Number(item.quantity),
-    })),
+    exterior: worldCacheExteriorOf(cache.cacheId),
+    ...(claimedByCurrentPlayer
+      ? {
+          source: {
+            actorId: cache.sourceActor.id,
+            displayName: displayNameOfActor(cache.sourceActor),
+          },
+          items: cache.items.map((item) => ({
+            itemId: item.itemId,
+            displayName: worldItemDisplayName(item.itemId),
+            quantity: Number(item.quantity),
+          })),
+        }
+      : {}),
     status: cache.status,
     revision: cache.revision,
     discoveredAt,
-    claimedByCurrentPlayer:
-      cache.claimedBy !== undefined &&
-      cache.claimedBy.kind === 'player' &&
-      cache.claimedBy.id === playerId,
+    claimedByCurrentPlayer,
     ...(cache.status === 'available'
       ? CACHE_DECAY_DUE_WORLD_TICK === undefined
         ? {}
@@ -576,7 +582,7 @@ function factsOf(input: {
       factDraft(
         'own',
         'discovery',
-        `你上次查看之后，${cache.source.displayName}留下的${itemSummaryOfCache(cache)}${outcome}。`,
+        `你上次查看之后，${cache.exterior.title}${outcome}。`,
         true,
       ),
     );
@@ -601,7 +607,7 @@ function factsOf(input: {
       factDraft(
         'own',
         'discovery',
-        `${cache.source.displayName}留下的${itemSummaryOfCache(cache)}还在。`,
+        `${cache.exterior.title}还在原处，你还没打开。`,
         true,
       ),
     );
@@ -654,11 +660,13 @@ function factsOf(input: {
 
   for (const cache of input.caches) {
     if (!cache.claimedByCurrentPlayer) continue;
+    const { source, items } = cache;
+    if (source === undefined || items === undefined) continue;
     drafts.push(
       factDraft(
         'own',
         'discovery',
-        `你已取走${cache.source.displayName}留下的东西。`,
+        `你已打开${cache.exterior.title}，取走了${source.displayName}留下的${itemSummaryOfCache(items)}。`,
       ),
     );
   }
@@ -698,8 +706,10 @@ function factsOf(input: {
   return facts;
 }
 
-function itemSummaryOfCache(cache: WorldPlayerCacheViewV1): string {
-  return cache.items
+function itemSummaryOfCache(
+  items: NonNullable<WorldPlayerCacheViewV1['items']>,
+): string {
+  return items
     .slice(0, 4)
     .map((item) => `${item.displayName}×${item.quantity}`)
     .join('、');
