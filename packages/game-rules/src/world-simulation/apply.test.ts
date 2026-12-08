@@ -2091,6 +2091,26 @@ describe('full-stock settlement', () => {
       'duplicate_identifier',
     );
 
+    const settleThenGrow = makeProgram([
+      settleOp(),
+      transferOp(ferryHerbAccount, wanqiaoHerb, '100'),
+      {
+        op: 'stock.grow',
+        stock: { location: ferry, resourceId: HERB },
+        growthRuleId: 'growth.baijie-root.spring.ferry',
+        amount: '10',
+      },
+    ]);
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: settleThenGrow,
+        state: fullFerryState(),
+        tick: 101,
+      }),
+      'duplicate_identifier',
+    );
+
     const settledState = applyWorldSimulationDeltas(
       parseState(fullFerryState()),
       expectOk(
