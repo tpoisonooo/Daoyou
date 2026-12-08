@@ -1,6 +1,6 @@
 # 万界道友：生存理念驱动的世界模拟计划
 
-状态：P0–P1 已完成，P2–P6 已按 Tower M4–M20 合并（验收边界见 §7.3）；P7/P8 未开始。本文保留产品原则和非目标；已合并范围、未实施边界和仍待决定项分别见 §5.1、§6、§10。未标注“已合并”或“已实现”的能力仍按后续工作处理，不得据本文宣称已经上线。
+状态：P0–P1 已完成；P2–P6 的领域、执行器和白水纵切按 Tower M4–M33 合并，世界时钟、循环日程、NPC 移动、恢复/枯竭再生、满容量结算、遗藏台账和玩家端世界展示均已在 M22–M33 接线。P7/P8 未开始。本文保留产品原则和非目标；已合并范围、未实施边界和仍待决定项分别见 §5.1、§6、§10。未标注“已合并”或“已实现”的能力仍按后续工作处理，不得据本文宣称已经上线。
 
 ## 0. 本文目的
 
@@ -71,17 +71,17 @@
 
 ## 2. 当前仓库事实与改造边界
 
-以下是从当前代码确认的起点。P1 三个只读 survey（SIM-SURVEY-EVENTS、SIM-SURVEY-RESOURCES、SIM-SURVEY-WORLD）已合并；M4–M20 的世界模拟 mission 也已合并，其实施与验证边界见 §5.1 和 §7.3。本节保留仍然成立的现有系统事实，不重复列出已合并的新模块。
+以下是从当前代码确认的起点。P1 三个只读 survey（SIM-SURVEY-EVENTS、SIM-SURVEY-RESOURCES、SIM-SURVEY-WORLD）和 M22 活化 survey 已合并；M4–M33 的世界模拟 mission 也已合并，其实施与验证边界见 §5.1 和 §7.3。本节保留仍然成立的现有系统事实，不重复列出已合并的新模块。
 
 - 当前领域事件是已发生事实：业务事务写入 PostgreSQL 通用事务消息表，再由 NATS 投递给投影消费者；不是待执行源码队列。入口见 `apps/api/src/lib/mq/domainEventWriter.ts`、`apps/api/src/lib/mq/domainEventConsumer.ts` 和 `docs/nats-domain-events.md`。NATS 为至少一次投递且不保证顺序；PostgreSQL 中的业务行、世界 revision 和消费回执才是权威。published outbox 约保留 7 天、领域 stream 约 14 天、消费回执约 30 天，均不能当作永久审计。
 - `SystemCommandExecutor` / `PlayerCommandExecutor` 已经提供事务、重试、锁、幂等和资源变更提交边界，见 `apps/api/src/player/application/state/CommandExecutors.ts`。玩家参与的扣减或发放必须走 `PlayerCommandExecutor.executeWithLock`，世界行与玩家行应复用同一个事务；`SystemCommandExecutor` 不提供角色行锁和玩家幂等，不能作为玩家动作入口。
 - `ResourceEventCommitter` 管理资源作用域版本和客户端增量，不是通用世界资源账：`global` scope 虽然存在，但当前没有任何 `ResourceTopic` 映射到它；`resource_events` 与玩家 mutation 幂等记录只保留约 2 天。世界库存、账本和长期幂等必须使用独立永久表，见 `apps/api/src/player/application/state/ResourceEventCommitter.ts` 和 `packages/contracts/src/resources/registry.ts`。
-- 地图节点和手写地点来自静态内容，当前没有共享地点库存、角色持久位置、旅行时间或自然资源消耗。当前有 23 个主节点、60 个附属节点和 8 个宗门地标，共 91 个可定位对象；只有 `TN_MINE_VALLEY`（5 个地点）和 `TN_YUE_01`（3 个地点）两个手写区域。见 `packages/game-content/src/world/data/map.json`、`packages/game-content/src/world/areas.ts`、`packages/game-domain/src/world/map.ts` 和 `docs/world-map-v2-proposal.md`。
+- 地图节点和手写地点仍来自静态内容；M4–M33 已在白水三地点建立共享地点库存、NPC 持久位置、世界时钟和药草再生/消耗，但玩家仍没有持久位置、旅行时间或全地图自然资源消耗。当前有 23 个主节点、60 个附属节点和 8 个宗门地标，共 91 个可定位对象；只有 `TN_MINE_VALLEY`（5 个地点）和 `TN_YUE_01`（3 个地点）两个手写区域。见 `packages/game-content/src/world/data/map.json`、`packages/game-content/src/world/areas.ts`、`packages/game-domain/src/world/map.ts` 和 `docs/world-map-v2-proposal.md`。
 - 现有经济基本是“无库存 faucet”：`item_library` 是无限只读样本池；坊市货架存在 Redis、按账号限购且不会因购买扣减；历练、讨伐、秘境按玩家/局铸造；讨伐首领按固定周期轮换。第一版不能声称全游戏灵石守恒，也不把这些系统当作首个 adapter。
 - 当前角色“死亡/兵解”只更新人物状态和社会关系，不创建地点遗藏；物品、灵石、邮件、灵田和宗门成员资格仍保留，但因角色非 active 而不可访问。角色删除会级联销毁其背包、邮件、灵田、幂等记录、拍卖挂单等，未领取邮件价值随之消失。因此首切采用 NPC 死亡与遗藏，不接玩家永久死亡。
 - 灵田已经证明“离线惰性结算、有限寿命、产量、幂等和版本校验”可落地，可作为地点资源再生结算的工程参考。
 - 八个生产宗门已有稳定身份、组织表现和 combat-v6 内容，注册于 `packages/game-content/src/sect-organization/definitions.ts`。这些定义可引用世界势力身份，但不应直接承载运行时可变资产。黄枫谷只是 `TN_YUE_01` 地图、描述和秘境背景中的既有势力名，没有 `SectDefinition` 或稳定宗门 ID；首切需要新建 `huangfeng` FactionSeed，而不是新增可加入宗门。
-- 当前地图 NPC 和演出 cast 都是静态展示：同一人物没有全局 ID，阿禾在 `village-ferry`、`foothill-pavilion` 两个地图地点、story entry 和 performance cast 中使用不同局部键。世界模拟必须建立独立 NPC 主体和 alias 映射；主线引用的阿禾、药婆、药铺掌柜、路过弟子和咪咪在 V1 中受剧情保护，不能被杀死或永久搬离。
+- 地图 NPC 和演出 cast 仍保留各自的局部键；世界模拟已为阿禾建立独立世界主体和 alias 映射，M27/M30 让阿禾按每日船期在 `village-ferry`、`foothill-pavilion`、`baishui-ferry` 间移动；M32 已让玩家视图读取 story entry/performance cast，并按玩家范围钉住/抑制阿禾展示，但不改全局状态。主线引用的阿禾、药婆、药铺掌柜、路过弟子和咪咪在 V1 中受剧情保护，不能被杀死或永久搬离。
 
 改造必须保持：
 
@@ -128,7 +128,7 @@ PostgreSQL 世界快照/版本
   → 各主体只获得自己有资格知道的信息
 ```
 
-上述循环是目标形态。M14–M20 已实现其中的显式提案→裁决→执行、Agent 手动运行和玩家动作；按 tick/schedule 自动触发、周期 Agent 和自动 growth/decay 尚未接线。
+上述循环是目标形态。M14–M31、M33 已实现显式提案→裁决→执行、Agent 手动运行、玩家动作，以及按现实时间推进的确定性 tick、due schedule 分发、每日 growth/standing flow 和遗藏第三方认领/衰减；周期 LLM Agent 和 agent-authored schedule 执行仍未接线。
 
 关键职责：
 
@@ -209,7 +209,7 @@ IR 是“代码即数据”，不是任意源码字符串。初版只提供有�
 - `insert` / `patch` / `remove`：只操作白名单世界对象；
 - `schedule`：在确定时间/tick 创建后续待裁决提案。
 
-截至 M11/M14，实际合并的 V1 operation 为 `assert.worldRevision`、`assert.stockRevision`、`assert.stockAtLeast`、`assert.cacheAvailable`、`stock.grow`、`stock.transfer`、`population.transition`、`cache.create`、`cache.claim`、`cache.decay`、`npc.terminal`、`relation.upsert`、`doctrine.revise` 和 `schedule.create`；`insert`/`patch`/`remove`、通用 `invoke`、灵石转换和复杂生态均未实现。
+截至 M33，实际合并的 V1 operation 为 `assert.worldRevision`、`assert.stockRevision`、`assert.stockAtLeast`、`assert.cacheAvailable`、`stock.grow`、`stock.settle`、`stock.transfer`、`population.transition`、`cache.create`、`cache.claim`、`cache.decay`、`npc.move`、`npc.terminal`、`relation.upsert`、`doctrine.revise` 和 `schedule.create`；`insert`/`patch`/`remove`、通用 `invoke`、灵石转换和复杂生态均未实现。`stock.settle` 只在自然增长库存满容量时推进结算游标，不增减库存或账本。
 
 第一纵切只启用药草、聚合人口、NPC 终结/遗藏、关系/理念修订和 schedule 所需操作；灵石、资源转换、通用 `invoke` 和复杂生态后置。IR 不支持：
 
@@ -302,6 +302,8 @@ NATS 不保存世界权威顺序：AppliedFact 在事务提交后经通用 outbo
 - 惰性结算自然增长；
 - 采摘、转移、发现、回收和衰减的原子事务；
 - 信息传播和目击边界。
+
+静默区 V1 仍按整个 `baishui-ferry` 地点生效，只有两个最小豁免：受剧情保护 NPC 沿批准足迹移动，以及 world 提案以 `harvest` 理由把库存移出静默地点。移入静默地点、`cache.create`/`cache.claim`/`cache.decay`、`npc.terminal` 和 `population.transition` 仍被拒绝；设施级静默区和库存粒度尚未实现。
 
 死亡结算第一版只覆盖非剧情模拟 NPC：
 
@@ -416,6 +418,7 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 - 核心 NPC：剧情保护的阿禾；另设常青/changqi 作为可死亡的非剧情模拟 NPC，用于死亡/遗藏；
 - 账目：白节根（世界资源 `herb.baijie-root`）的地点库存、聚合人口、地点遗藏；不声称灵石守恒，现有经济保持原样；
 - 自然增长、采摘、势力/主体转移或抽取、upkeep、NPC 死亡遗落、第三方回收；
+- 按现实时间推进的世界时钟、每日结算、13 条白水日程、阿禾每日一步船期、恢复/枯竭再生、满容量结算和遗藏第 5 日第三方认领/衰败；
 - 一份自由高层提案，经 originalProgram、天道裁决（可生成 adjudicatedProgram）、PostgreSQL 事务、AppliedFact 和事实投影完整跑通；
 - 内部管理入口用于观察和受控验证；M19/M20 另在地图抽屉内开放三个地点的有限玩家动作，不替换普通玩家全部玩法；
 - 暂不启用玩家永久死亡、玩家自由 IR 提交和现有 faucet adapter。
@@ -427,13 +430,14 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 - NPC/势力不能知道未获知的玩家行为；
 - verdict 同时保存 `originalProgramHash` 与 `adjudicatedProgramHash`，执行器只执行经 schema/预检的 `adjudicatedProgram`，原始程序永不被覆盖；
 - stale revision、重复投递和事务失败不会重复结算；
+- 世界时钟按现实间隔推进；due schedule 在 tick 推进前确定性结算，旧 revision 提案整体失效而不部分执行；
 - 遗藏可由另一主体真实回收，物品不复制；
 - 剧情保护的阿禾保持全球身份和主线相遇地点稳定；非剧情模拟 NPC 的死亡和遗藏产生真实、确定性的后果；
 - 核心 NPC 的一次策略修订能引用真实事件，并在全球事实和每玩家关系上保持一致；
 - 关闭 LLM 后，基础资源增长和既定计划仍可确定性推进；
 - 玩家能从公开信息中理解决策依据，而不是只看到“天道改数”。
 
-### 5.1 已合并实现与未实施边界（M14–M20）
+### 5.1 已合并实现与未实施边界（M14–M33）
 
 已合并（逐项交付和验证边界见 §7.3）：
 
@@ -442,13 +446,25 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 - 玩家状态与物品：迁移 `0104` 增加永久玩家 world action receipt 和 per-player discovery；strict player actor 用于玩家关系/遗藏身份，不进入 content catalog actor。`world.item.pharmacy-tally`（`quest_item`）和 `world.item.gatherer-knife`（`tool`）已注册为固定物品，stackLimit 1、无伪造战斗数值；白节根复用 `story.herb.ningxi-root` 并映射 `material.v1`。
 - 玩家 API 与 UI：`api/world-simulation` 提供三个地点读取、仅 `foothill-pavilion` 的 bounded harvest、非静默地点 search、discovery 后的 cache claim、阿禾关系刷新；都使用 active cultivator、`StoryGate('map')`、UUID requestId 和 `PlayerCommandExecutor` 事务/锁，harvest/cache claim 另有永久 action replay/fingerprint。地图抽屉只在三个 Baishui 地点挂载 `WorldPlacePanel`，不新增路由、节点、底画或标记；剧情浏览模式为只读。
 - 常青遗藏由内部 terminal-demo 幂等引导生成，玩家随后可 search/claim。这是确定性演示，不是通用 NPC 死亡调度器。
+- 世界时钟（M24/M26/M30）：`WORLD_SIMULATION_CLOCK_ENABLED` 在 production 默认关闭、非 production 默认开启；`WORLD_SIMULATION_TICK_INTERVAL_MS` 默认 `1800000`（30 分钟/世界日）且必须为正整数；`WORLD_SIMULATION_MAX_CATCHUP_TICKS` 范围 1..24、默认 3。迁移 `0105` 为 worlds 增加 `clock_settled_at` 锚点，为 schedules 增加 `repeat_every_ticks` 和 `handler_key`。`WorldSimulationClockService` 使用 120 秒 Redis pass 锁、60 秒 schedule lease、DB now 初始锚点、每个推进步骤只走一个 tick 和 revision+1/tick+1 CAS；玩家地点读取触发 15 秒节流的 lazy 推进，生产由每分钟 `world-simulation.clock` 后台命令推进，内部 `GET /internal/world-simulation/clock` 与 `POST .../clock/advance` 只用于受控验证（强制 `now` 仅非 production）。
+- 每日结算与 13 条日程（M27/M30）：确定性 handler 覆盖全部 13 个白水 schedule，先结算当日 growth（M25 模式感知、满容量用 `stock.settle`）再执行镇民采药 7/日和常青 3/2 的 standing flow；所有状态变更都走 `submitSystem → 规则裁决 → executor.apply`，不直接写世界表，不调用 LLM。阿禾每个世界日只按 `world.tick % 4` 走四步早渡路线的一步，同地点回船日不移动；镇渡、黄枫谷巡山和常青搜寻目前是 assert-only 的可见日程 marker，没有独立 NPC 或世界事实。人口检查只覆盖药铺周转/赤字的可观察子集。
+- NPC 移动（M23/M28）：strict `npc.move`/`npc.moved`；校验 actor 权限、`expectedRevision`、`fromLocation`、注册地点、静默目的地和剧情保护足迹。受保护 NPC 只能在批准地点内移动，非保护 NPC 不得进入静默地点，终端仍不允许发生在静默地点。
+- Seed 与静默区（M29）：迁移 `0106` 回填 13 条 seed schedule 的 repeat/handler，并允许 `catalogState.assertSeedStateDrift` 按 `repeatEveryTicks` 的精确倍数校验 dueTick；catalog 增加 `asset.world.cache-storage` 与 `asset.world.player-bags` runtime externals。静默区仍按整个 `baishui-ferry` 地点生效；最小豁免是受保护 NPC 批准足迹和 world 提案的 `harvest` 出站，移入静默地点、`cache.create`/`claim`/`decay`、`npc.terminal` 和 `population.transition` 仍被拒绝。
+- 生长模式与满容量结算（M25/M33）：当前 provisional profile 下，容量低于 20% 进入 recovering，按 3 个世界日半速恢复；存量为 0 进入 dormant，5 个世界日零增长后按季节规则恢复；同一 tick 不重复结算。满容量自然增长库存用 `stock.settle` 只推进 `lastSettledTick` 并发 `stock.settled` 事实，不改变数量或账本，避免采后多日爆发补长。这些阈值和时长仍属首批校准（§10.2）。
+- 遗藏台账与第三方认领（M27/M30/M31）：第 5 日按 `townPopulace → huangfeng → wanqiao` 顺序由第三方认领，阿禾从不认领；无可用认领者才 `cache.decay`。当前内容总有镇民认领，衰败分支只在构造的无认领者测试中验证。M31 用 `asset.world.cache-storage` 托管遗藏，玩家 harvest/claim、第三方认领和衰败各自在自己的执行事务内写平衡账本腿；旧的无托管遗藏只走显式回填，不铸造库存。
+- 玩家端世界展示（M32；reviewed tip a8903f701，merge `ed6e5795`）：玩家合同/视图增加世界日与 next tick、生长模式、阿禾剧情钉住/抑制、关系刷新门槛、遗藏截止/状态日和 change-first facts；web 每 60 秒及窗口聚焦轮询；真实桌面/360px 浏览器在隔离 DB 验证，关系刷新只在阿禾在场且未被剧情钉住/抑制时启用。
 
 未实施（不得在后续文档或验收中宣称完成）：
 
-- 世界 tick/clock 常驻推进、tick 自动加一、due schedule 到期转 proposal、周期性 Agent/growth/decay 运行；当前 `schedule` 只是持久化内容，growth 结算必须由显式提案触发，世界 tick 没有自动前进路径。
-- 完整资源/经济 adapter（P7）和现有 faucet 改造；灵石仍不纳入世界守恒账。
-- 更广的势力/国家/NPC 激活、NPC 第三方回收/遗藏衰减的运行调度、玩家永久死亡/全背包掉落、玩家自由 IR 提交。
+- 设施级静默区/静默库存：V1 仍按整个 `baishui-ferry` 地点保护，只有受保护 NPC 批准足迹和 world `harvest` 出站两个最小豁免。
+- 镇渡、黄枫谷巡山和常青搜寻的持久可见事实：当前 handler 只提交 assert-only marker 程序，`WORLD_FACT_KINDS` 没有通用可见日程事实。
+- 通用遗藏创建 tick：cache 行只保存 `createdWorldRevision`；M32 的截止日也使用常青遗藏的固定日程，未来在其他 tick 创建的遗藏需要持久化创建 tick 才能计算截止。
+- agent-authored `handler_key = NULL` 日程的确定性执行、周期 Agent 自动提案，以及 Agent 在 tick 内参与裁决；M30 时钟明确跳过这些日程，M15 Agent 仍只能手动 run。
+- 人口检查完整模型：聚合信任/恐惧/角色构成尚未持久化，当前只实现药铺周转/赤字子集。
+- 原生付费 Agent 调用：M22–M33 未运行 native/批量 LLM；所有时钟 handler 在 `BACKGROUND_LLM_JOBS=off` 下零模型调用。
 - 核心 NPC 的理念修订虽有 `doctrine.revise` IR，但没有证据积累、危机触发或自动提案流程。
+- 完整资源/经济 adapter（P7）和现有 faucet 改造；灵石仍不纳入世界守恒账。
+- 玩家永久死亡/全背包掉落、玩家自由 IR 提交、更广的势力/国家/NPC 激活。
 - P8 的多世界/多实例、领土/商路/继承等长期演化。
 
 ## 6. 分阶段实施
@@ -512,7 +528,7 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 - Seed 汇总不超过世界初始资源，地图/剧情引用和剧情保护校验通过；
 - 不修改现有玩法行为。
 
-已合并边界：迁移 `0102` 建初版 16 张 `wanjiedaoyou_world_simulation_*` 表；M13 的 `0103` 补 world/system proposal、growth ledger reason 和精确 revision writers；M17 的 `0104` 另增玩家 receipt/discovery。详细交付见 §7.2。
+已合并边界：迁移 `0102` 建初版 16 张 `wanjiedaoyou_world_simulation_*` 表；M13 的 `0103` 补 world/system proposal、growth ledger reason 和精确 revision writers；M17 的 `0104` 另增玩家 receipt/discovery；M26 的 `0105` 补时钟锚点与循环日程字段；M29 的 `0106` 回填 13 条白水 seed 日程并更新 `stock.settle`/`stock.settled` 的 DB CHECK。详细交付见 §7.2。
 
 ### P4：World Mutation Executor 与内部 API（已完成，M12/M13/M14）
 
@@ -529,7 +545,7 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 
 退出：通过真实本地入口提交完整 proposal，分别验证原程序批准与天道改写两种路径，检查裁决 hash、事务提交值、后续读取、revision 边界、非法输入和 stale 重试。
 
-已合并边界：内部 API 只有 seed/state/proposals/system-proposals/adjudicate/apply，没有 proposal/verdict/application 列表读取；执行器、stale、重放、并发和回滚已用真实本地入口验证；未新增 V1 NATS consumer，也没有 tick/clock 或定时调度。
+已合并边界：内部 API 只有 seed/state/proposals/system-proposals/adjudicate/apply，没有 proposal/verdict/application 列表读取；执行器、stale、重放、并发和回滚已用真实本地入口验证；M14 当时未新增 V1 NATS consumer，也没有 tick/clock 或定时调度；时钟与循环日程在 M22–M30 另行实现。
 
 ### P5：Agent 编排（已完成，M15；仅内部手动触发）
 
@@ -545,22 +561,23 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 
 退出：不运行未授权批量调用；以受控单次调用验证完整提案—裁决—执行链；检查提示词不泄露其他主体私有状态，并确认 LLM 不持有事务、不能生成任意源码。
 
-已合并边界：fake 模式在 `BACKGROUND_LLM_JOBS=off` 下完成受控提案→裁决→执行；native 适配器使用 `AiService`、稳定 label 和背景门控，但未运行付费/批量调用。没有按 tick/schedule 自动触发的 Agent 循环；`adjudicate-pending` 也是内部手动入口。
+已合并边界：fake 模式在 `BACKGROUND_LLM_JOBS=off` 下完成受控提案→裁决→执行；native 适配器使用 `AiService`、稳定 label 和背景门控，但未运行付费/批量调用。没有按 tick/schedule 自动触发的 Agent 循环；M30 的时钟只执行带确定性 `handler_key` 的日程，agent-created `handler_key = NULL` 日程不参与 tick，也不阻塞时钟；`adjudicate-pending` 仍是内部手动入口。M22–M33 未新增周期 Agent，也未运行 native 付费调用。
 
-### P6：玩家可见纵切（首个纵切已合并，M16–M20）
+### P6：玩家可见纵切与世界活化（M16–M33）
 
 交付：
 
 - 白水水路 3 个地点的有限资源状态；
 - 采摘、发现遗藏、回收等少量正式操作；
 - 阿禾的全球状态和玩家私人关系视图；常青 terminal-demo 的死亡/遗藏可见后果；
+- 世界日、阿禾每日船期、生长模式、遗藏第 5 日截止与离开后被认领/衰败的展示（M32）；
 - 决策前展示来源、费用、稀缺、风险和不可逆后果；
 - 只在地点抽屉内追加区块，不新增地图节点、底画、锚点、路由或地图标记；
 - 按现有地图/玩法 UI 规范接入，不全量铺开信息。
 
-退出：lint、build、真实本地浏览器流程和多人关系隔离检查通过；同一地点库存/遗藏跨玩家一致，阿禾关系按玩家隔离。
+退出：lint、build、真实本地浏览器流程和多人关系隔离检查通过；同一地点库存/遗藏跨玩家一致，阿禾关系按玩家隔离；世界时钟、日程、生长和遗藏到期在真实本地入口可重复验证。
 
-已合并边界：三个地点有玩家视图；采摘只开放 `foothill-pavilion`；search 在三地点均可用，但白水渡为剧情静默、白水镇当前没有可发现遗藏；遗藏 claim 必须先 discovery；阿禾关系按玩家隔离；常青遗藏由内部 terminal-demo 建立。未开放玩家死亡、自由 IR、NPC 第三方回收或经济 adapter。
+已合并边界：三个地点有玩家视图；采摘只开放 `foothill-pavilion`；search 在三地点均可用，但白水渡为剧情静默、白水镇当前没有可发现遗藏；遗藏 claim 必须先 discovery；阿禾关系按玩家隔离；常青遗藏由内部 terminal-demo 建立。M22–M33 已让世界按现实时间推进、阿禾每日移动、库存恢复/枯竭与满容量结算、遗藏第 5 日第三方认领/衰败和账本守恒进入运行时；M32 已把玩家端世界日、剧情钉住/抑制、关系刷新门槛、生长模式和遗藏截止展示接入（merge `ed6e5795`），其浏览器验证边界见 §7.3。未开放玩家死亡、自由 IR、周期 Agent、通用 NPC 遗藏创建或经济 adapter。
 
 ### P7：逐步替换现有资源入口（未开始）
 
@@ -593,7 +610,7 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 
 ## 7. Tower 多代理执行规划
 
-P1 survey 与 M4–M20 已完成/合并，P7–P8 未开始；以下按已合并与未开始分组记录。正式派工仍以 Tower 实际 mission 为准，任何共享热文件不得并行。
+P1 survey、M22 活化 survey 与 M4–M33 已完成/合并，P7–P8 未开始；以下按已合并与未开始分组记录。正式派工仍以 Tower 实际 mission 为准，任何共享热文件不得并行。
 
 ### 7.1 P1 Survey（已完成）
 
@@ -622,7 +639,7 @@ P1 survey 与 M4–M20 已完成/合并，P7–P8 未开始；以下按已合并
 
 以上 mission 已按依赖顺序合并，共享文件冲突在派工时消除。后续新增工作仍须遵守 `schema.ts`/`drizzle`、`app.module.ts` 和共享 messaging 核心不并行的约束。
 
-### 7.3 运行与玩家纵切（已完成，M14–M20）
+### 7.3 运行、玩家纵切与世界活化（M14–M33）
 
 | Mission | 类型 | 状态 | 已合并交付与验证边界 |
 | --- | --- | --- | --- |
@@ -633,12 +650,24 @@ P1 survey 与 M4–M20 已完成/合并，P7–P8 未开始；以下按已合并
 | `SIM-BAISHUI-ITEMS-V1`（M18） | build | 已合并 | 固定物品 `world.item.pharmacy-tally`（`quest_item`）/`world.item.gatherer-knife`（`tool`），stackLimit 1；inventory kind、inventory query、auction union 和 generic storyItemAdapter 同步；seed hash 更新；验证：focused vitest 94（含 baishui 50）、package typecheck/build、`InventoryItemSchema`/`ItemGrantSchema`/`addItems` 直接探针 |
 | `SIM-PLAYER-API-V1`（M19） | build | 已合并 | 玩家合同与 `@Access('active')` + `StoryGate('map')` API：三地点读取、foothill harvest、search、cache claim、Ahe relation；内部 terminal-demo；`PlayerCommandExecutor` 锁序、overflow=false、harvest/claim 永久 receipt；验证：真实认证本地端点（`BACKGROUND_LLM_JOBS=off`）覆盖成功/重放/stale/非法/full-bag/silent/two-player 隔离，检查 DB 提交值与清理 |
 | `SIM-PLAYER-WEB-V1`（M20） | build | 已合并 | `WorldPlacePanel` + `MapLocationDrawer` worldPanel slot，仅三个 Baishui 地点；resource hook/invalidation、story-only readOnly、无路由/节点/标记；验证：web lint/typecheck/build 与真实桌面/360px 浏览器（焦点/Esc/触控/键盘/无溢出、动作反馈和背包刷新、双玩家一致性/隔离） |
+| `SIM-LIVING-CLOCK-SURVEY-V1`（M22） | survey | 已合并 | 只读 survey：tick/revision/提案/玩家动作交互、lazy+cron 算法、13 条日程到确定性 handler 的映射、遗藏守恒、增长模式、阿禾剧情优先级、文件/迁移蓝图与验收场景；未改产品代码 |
+| `SIM-NPC-MOVEMENT-DOMAIN-V1`（M23） | build | 已合并 | strict `npc.move`（npc、expectedRevision、from/to、reason、1–16 evidenceRefs）与 `npc.moved` fact、canonical hash、named exports；game-domain focused tests |
+| `SIM-WORLD-CLOCK-CONFIG-V1`（M24） | build | 已合并 | clock env + `AppConfigService.getWorldSimulationClock()`：production 默认关、非 production 默认开；默认 30 分钟/日；catch-up 1..24 默认 3；env 示例；与 `BACKGROUND_LLM_JOBS` 独立 |
+| `SIM-GROWTH-RECOVERY-V1`（M25） | build | 已合并 | 解锁 recovering（<20% 容量、3 日半速）与 dormant（0、5 日零增长后按季节规则）；纯模式 helpers 与 focused tests；不改 schema/executor |
+| `SIM-WORLD-CLOCK-DATA-V1`（M26） | build | 已合并 | 迁移 `0105`（worlds.clock_settled_at、schedules.repeat_every_ticks/handler_key）、clock 读取/claim、世界行锁与 tick/revision CAS 推进、循环日程完成重排；throwaway DB 两次迁移和并发/lease probes |
+| `SIM-BAISHUI-LIVING-CONTENT-V1`（M27） | build | 已合并 | `BAISHUI_LIVING_ROUTINES`：阿禾四步早渡路线、黄枫谷巡山、两条 standing flow、13 个 handler 绑定、第 5 日认领顺序/衰败、Ahe 不认领；独立于 seed payload/hash；内容 focused tests |
+| `SIM-NPC-MOVEMENT-RULES-V1`（M28） | build | 已合并 | `npc.move` 权限/地点/revision/静默/剧情保护校验、reducer 与 `npc.moved`、compact ref；focused pure tests 与 root gates |
+| `SIM-LIVING-SEED-SILENT-V1`（M29） | build | 已合并 | 迁移 `0106` 回填 repeat/handler；drift 允许 repeat 精确倍数；runtime externals `asset.world.cache-storage`/`asset.world.player-bags`；静默区最小豁免（protected move、world harvest 出站）；throwaway DB 两次迁移与 focused gates |
+| `SIM-WORLD-CLOCK-RUNTIME-V1`（M30） | build | 已合并 | clock service（15 秒 lazy 节流、production 每分钟 cron、120 秒 Redis pass 锁、60 秒 lease、有界 catch-up）、13 个确定性 handler + daily growth/standing flows、occurrence 幂等与崩溃恢复、stale sweep、内部 GET/POST；验证：`BACKGROUND_LLM_JOBS=off` 下强制 tick 0→6、阿禾移动、药铺流入/消耗/抽税、第 5 日镇民认领、stale、满容量 6→7、崩溃恢复；native 未运行 |
+| `SIM-WORLD-CACHE-LEDGER-V1`（M31） | build | 已合并 | terminal demo 增加 changqi→cache-storage 3；player harvest/claim 写 location/cache-storage→player-bags；guarded legacy backfill；隔离 DB 验证 harvest 2 + claim 3 总账 108、满包回滚、重放、旧遗藏；lint/typecheck/build |
+| `SIM-STOCK-SETTLE-V1`（M33） | build | 已合并 | `stock.settle`/`stock.settled` strict IR/fact、world-only、满容量/同 tick/预算校验、reducer 游标推进、outbox compact ref、growth 去重；focused tests 185 与 root gates |
+| `SIM-LIVING-PLAYER-UI-V1`（M32） | build | 已合并（reviewed tip a8903f701；merge `ed6e5795`） | 玩家合同/视图增加 clock、growthMode、Ahe story pin/suppress、relation presence gate、cache deadline/status day、change-first facts；web 60 秒/聚焦轮询与面板；隔离 DB 桌面/360px 浏览器验证 |
 
-上述验证是合并时的实际边界；未列出的场景不视为已验证。特别地，M15 未运行 native 付费调用，M14–M20 均未验证自动 tick/clock、due schedule 或 NPC 第三方回收。
+上述 M22–M33 验证是各分支合并时的实际边界；未列出的场景不视为已验证。特别地，M30 的 visibility-only 日程（镇渡/巡山/搜寻）只写 assert-only marker，没有世界事实（AppliedFact）；M30 未运行 native 付费调用；M31 在隔离副本 DB 验证并恢复共享数据；M32 在隔离 DB 完成桌面/360px 浏览器验证后合并。M14–M20 的边界仍是历史记录；M15 未运行 native 付费调用。
 
 ### 7.4 现有玩法适配阶段（未开始）
 
-现状：首切 executor 与玩家入口已合并，但以下 adapter 均未派工。每个 adapter 单独 mission，避免一个 worker 横扫 API。顺序按 survey 调整：
+现状：首切 executor、玩家入口和世界时钟已合并，但以下 adapter 均未派工；M22–M33 没有接入任何现有 faucet。每个 adapter 单独 mission，避免一个 worker 横扫 API。顺序按 survey 调整：
 
 - `SIM-ADAPT-HUNT`
 - `SIM-ADAPT-DUNGEON`
@@ -675,6 +704,9 @@ P1 survey 与 M4–M20 已完成/合并，P7–P8 未开始；以下按已合并
 - 药草存量/容量/再生与人口 upkeep；
 - 遗藏唯一回收和数值边界；
 - 世界 revision/stale；
+- `stock.settle`/`stock.settled` 与 recovering/dormant 生长模式结算；
+- `npc.move` 权限、静默目的地和剧情保护足迹；
+- 循环日程 repeat/handler 与 seed drift 倍数；
 - `originalProgram` 不可变与 `adjudicatedProgram` 分离；
 - canonical hash 输入与 bigint 字符串；
 - doctrine revision 证据引用；
@@ -694,6 +726,10 @@ P1 survey 与 M4–M20 已完成/合并，P7–P8 未开始；以下按已合并
 - 并发回收同一遗藏只成功一次；
 - 地图采摘真实减少共享库存；
 - 关闭 LLM 后基础世界仍可推进；
+- 世界时钟强制推进与 lazy/cron 不重复结算；
+- 13 条 due schedule、阿禾每日一步、药铺 standing flow 与第 5 日第三方认领/衰败；
+- 恢复期/枯竭期生长、满容量 `stock.settle` 与采后不爆发补长；
+- 遗藏 `cache-storage`/`player-bags`/药铺/销毁账目守恒；
 - 恢复所有临时本地准备数据。
 
 ### 8.3 标准命令
@@ -709,6 +745,8 @@ pnpm run build
 
 数据变更额外检查 Drizzle 生成物；路由/布局变更额外进行本地浏览器检查。不得用“类型检查通过”替代真实事务和多人场景验证。
 
+本地 worktree 首次完整构建 web 时，`cn-font-split` 的 Vite 插件会在缺少原生库时执行 CLI 下载；GitHub 直连超时会在 `@daoyou/web` 构建处失败。可在本地复用主 checkout 已缓存的 `cn-font-split/dist/libffi-*.so`，或通过 `ghfast.top` 等 GitHub 代理下载后放入 worktree 对应 `node_modules`；这只是本地环境与缓存操作，不提交二进制，也不写入产品配置。API 与 packages 构建不受影响。
+
 ## 9. 发布与回滚策略
 
 - 所有新表和字段先 additive，不直接删除旧权威；
@@ -718,6 +756,8 @@ pnpm run build
 - 不在未审查目标数据库迁移历史时删除旧表；
 - 不将本地测试凭据或写入用于 staging/production；
 - 不在维护者批准前运行生产世界 Agent；
+- 世界时钟在 production 默认关闭；启用前需显式设置 `WORLD_SIMULATION_CLOCK_ENABLED=on`，并由维护者确认 `WORLD_SIMULATION_TICK_INTERVAL_MS` 与 `WORLD_SIMULATION_MAX_CATCHUP_TICKS`；关闭时钟不改变显式提案和玩家动作的语义；
+- `0105`/`0106` 保持 additive：旧 world 的 clock 锚点为空时只初始化不推进；schedule 的 repeat/handler 只回填已知 seed ID，未匹配行保持 NULL 并被时钟跳过；
 - 世界初始化 seed、规则和 IR 版本固定，便于复盘和回放。
 
 ## 10. 已决定与仍待决定
@@ -733,27 +773,37 @@ pnpm run build
 7. 世界记录：提案、裁决、执行回执、账本和遗藏永久保存；`ResourceEventCommitter`、`resource_events` 和 `transactional_messages` 不能作为世界账本。
 8. 玩家边界：V1 不启用玩家永久死亡；玩家参与的采药/回收必须走 `PlayerCommandExecutor.executeWithLock`，世界行与玩家行同一事务。
 9. 内容 brief：白水水路地点、势力、阿禾与模拟 NPC 的详细设定由 `SIM-BAISHUI-BRIEF` 的 `docs/world-simulation-baishui-slice.md` 交付，作为 Seed 内容来源。
-10. 世界时间：V1 固定 1 tick = 1 世界日（`WORLD_SIMULATION_TICKS_PER_DAY = 1`）；世界 tick 只随显式提案/执行路径读取，当前没有常驻 clock 自动推进，玩家动作只推进 `worldRevision`、不推进 tick。
+10. 世界时间：V1 固定 1 tick = 1 世界日（`WORLD_SIMULATION_TICKS_PER_DAY = 1`）；默认每 30 分钟现实时间推进 1 tick（`WORLD_SIMULATION_TICK_INTERVAL_MS=1800000`，可配置正整数），单次最多补算 3 tick（`WORLD_SIMULATION_MAX_CATCHUP_TICKS`，范围 1..24）。production 默认关闭，非 production 默认开启；非生产可依赖玩家地点读取的 lazy 推进（15 秒节流），生产由每分钟 `world-simulation.clock` 后台命令推进；每个推进步骤只走 1 tick（补算循环可连续多次），revision+1/tick+1 CAS，先结算当日 growth/standing flow/due schedule 并通过 pre-advance guard，旧 revision 提案整体 stale/rejected。
 11. 玩家可见 V1：三地点读取、仅 `foothill-pavilion` 采摘、非静默地点搜寻、遗藏认领、阿禾关系刷新；不开放玩家自由 IR 或玩家永久死亡。
 12. 遗藏固定物品：`world.item.pharmacy-tally`（`quest_item`）与 `world.item.gatherer-knife`（`tool`），stackLimit 1、无实例数据；白节根复用 `story.herb.ningxi-root` 并映射 `material.v1`。
+13. Agent/schedule 分发：带 `handler_key` 的 due schedule 由确定性规则 handler 生成 world system proposal，经同一裁决/执行器结算，不调用 LLM；13 条白水日程全部绑定 handler。`handler_key = NULL` 的 agent-created 日程不参与时钟，也不阻塞 tick；周期 Agent 仍未启用。
+14. 阿禾船期：四步早渡路线（村口渡→山脚接引亭→白水渡→村口渡），每个世界日只按 `world.tick % 4` 走一步；已在同地点时是回船日，不重复 `npc.move`；受剧情保护，只可在批准足迹内移动，从不进入芦苇口旧泊位。玩家级剧情钉住/抑制由 M32 实现（merge `ed6e5795`），不改变全局状态。
+15. 遗藏到期：第 5 个世界日先按 `townPopulace → huangfeng → wanqiao` 顺序由第三方认领，阿禾从不认领；无可用认领者才 `cache.decay`。玩家在到期前 discovery + claim 优先；物品经 `asset.world.cache-storage` 托管，认领/衰败与玩家 harvest/claim 必须写平衡账本腿。
+16. 恢复/枯竭与满容量：当前 provisional profile 下，容量低于 20% 进入 recovering（3 个世界日半速），存量为 0 进入 dormant（5 个世界日零增长后按季节规则恢复）；满容量自然增长库存用 `stock.settle` 只推进结算游标，不增加库存或账本。
+17. 静默区 V1 临时口径：仍按整个 `baishui-ferry` 地点生效；只有受保护 NPC 批准足迹和 world 提案的 `harvest` 出站两个最小豁免；设施级静默区未实现。
 
 ### 10.2 仍待决定
 
-1. 世界时间尺度：1 tick = 1 世界日已固定，但一游戏年对应多少现实时间、自动 tick/clock 推进频率、due schedule 如何转为提案仍未确定；V1 当前只靠显式动作/提案推进。
-2. 首批数值：药草初始存量/容量/再生、白水镇人口、upkeep、遗藏内容和衰减参数；由内容 brief 提议，维护者批准。
+1. 生产时钟开启与节奏校准：代码默认 production off、非 production on；何时在生产开启、30 分钟/世界日与补算上限是否需要按运营调整，仍需维护者确认。
+2. 首批数值：药草初始存量/容量/再生、白水镇人口、upkeep、遗藏内容和衰减参数；当前 provisional profile 已用于运行时，最终数值仍需维护者批准。
 3. 玩家动作扩展：V1 已开放三地点读取、foothill 采摘、搜寻/认领和关系刷新；是否把采摘或更多正式操作扩展到白水渡、白水镇，以及何时开放自由 IR，仍待后续评审。
 4. 玩家永久死亡：死亡时哪些物品魂缚、继承、遗落或销毁，何时引入。
 5. 灵石口径：世界账本是否使用 external/opening bucket，以及现有 faucet 的 adapter 顺序和校准。
 6. 多世界/多实例：是否在第一阶段进入模型；推荐保留 `worldId` 但只运行一个世界。
-7. NPC 遗藏衰减：IR 已有 `cache.decay`，但内容 schedule 到期尚无运行时执行；是否在 V1 启用自动衰减仍待决定，若启用必须走显式账本 burn/transfer。
+7. 遗藏机制与文案一致性：运行时已按“第三方先认领、无认领者才衰败”执行，但内容文案仍写“无人认领则衰败”；是否保留镇民/巡山先取走的产品叙述、如何向玩家说明，待产品确认。
 8. 阿禾的终点与遗产：内容 brief 给出候选，需与已上线主线和后续章节一起审阅。
-9. Agent 调度：due schedule 到期如何生成裁决提案、周期性势力/NPC Agent、NPC 第三方回收与遗藏衰减是否进入运行时，以及由 cron、内部触发还是事件驱动；当前均未实现。
+9. 周期 Agent 与 agent-authored schedule：何时允许 LLM Agent 在 tick 内生成/执行日程、agent-created `handler_key = NULL` 日程如何进入或阻塞时钟，仍未决定；当前只支持手动 Agent run。
+10. 静默区粒度：V1 按整个 `baishui-ferry` 地点保护，仅有 protected move 与 world harvest 出站例外；是否改为设施级静默区/库存粒度，待评审。
+11. 持久可见事实：镇渡、巡山和常青搜寻当前只提交 assert-only marker；是否增加窄范围的 world 可见日程事实并投影到 UI，待评审。
+12. 通用遗藏创建 tick 与截止：cache 行只保存 `createdWorldRevision`；当前截止日依赖常青遗藏的固定日程，未来在其他 tick 创建的遗藏需要持久化创建 tick 才能计算截止。
+13. 人口检查完整性：聚合信任/恐惧/角色构成尚未持久化；是否增加最小聚合压力/关系模型，或继续只保留药铺周转/赤字子集。
+14. 生长模式持久历史：当前模式从当前存量推导，不持久化模式事件；季节轮换、长时间停机与交错转移是否需要独立模式/结算历史，待后续评审。
 
 ### 10.3 工程默认
 
 - V1 使用一个全局世界行 + `worldId` 串行化，后续再评估按地点分片。
 - 不执行原程序的任意子集；若天道只想接受部分，必须生成完整的 `adjudicatedProgram`。
-- 不新增独立 NATS World Command Stream；V1 由显式内部/玩家动作驱动，后续再评估 PostgreSQL 轮询/唤醒或延迟优化。
+- 不新增独立 NATS World Command Stream；世界推进由生产每分钟 `world-simulation.clock` 后台命令、非生产 lazy 地点读取或内部受控入口触发，AppliedFact 仍经通用 outbox。Redis pass 锁只是并发优化，DB 世界行锁/CAS 与 occurrence receipt 是权威，Redis 不可用时安全跳过。时钟 handler 全部确定性，`BACKGROUND_LLM_JOBS=off` 时零模型调用。
 - canonical JSON 和 programHash 算法由 domain/contracts 版本化定义；JSON 中 bigint 使用字符串。
 - 通用 outbox 的毒行隔离和 stream 绑定属于 executor/运维边界，不能靠删除永久事实解决。
 
@@ -769,7 +819,10 @@ pnpm run build
 - 多人全局事实和玩家私人关系是否分离清楚；
 - 第一纵切是否仍过大；
 - Tower mission scope 是否可并行且不互相覆盖；
+- 世界时钟的生产默认关闭、30 分钟/世界日与补算上限是否符合运营节奏；
+- due schedule 的确定性 handler 与 agent-authored 空 handler 边界是否清楚；
+- 静默区是否要从整地点收紧到设施级；
 - 哪些现有玩法必须保持原样，直到纵切证明有效；
 - 哪些待决策项需要现在拍板，哪些可以留给实现阶段。
 
-当前 P0–P1 已完成，P2–P6 已按 Tower M4–M20 合并（验证边界见 §7.3），P7/P8 未开始；M21 已把本文状态与合并实现同步。最高优先级是确认 §10.2 的自动 tick/clock、Agent 调度、玩家死亡和灵石/adapter 口径，再派发 P7/P8。
+当前 P0–P1 已完成；P2–P6 已按 Tower M4–M33 合并（验证边界见 §7.3）；P7/P8 未开始。M21 与 M34 已把本文状态与合并实现同步。下一优先级是确认 §10.2 的生产时钟开启与节奏校准、周期 Agent/agent-authored schedule、静默区粒度、玩家死亡和灵石/adapter 口径，再派发 P7/P8。
