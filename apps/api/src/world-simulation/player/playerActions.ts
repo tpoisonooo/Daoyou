@@ -656,6 +656,18 @@ export class WorldSimulationPlayerActionsService {
           world.revision,
           request.expectedWorldRevision,
         );
+        const progress = await listCultivatorStories(
+          actor.cultivatorId,
+          'main',
+          tx,
+        );
+        if (worldPlayerAheStoryStateOf(progress)) {
+          throw new WorldPlayerError(
+            'WORLD_AHE_UNAVAILABLE',
+            409,
+            '主线剧情中，阿禾暂不闲谈。',
+          );
+        }
         const placeLocation = playerPlaceLocation(request.placeId);
         const ahe = await getNpcState(tx, WORLD_ID, AHE_RELATION_POLICY.npc);
         if (
@@ -667,18 +679,6 @@ export class WorldSimulationPlayerActionsService {
             'WORLD_AHE_UNAVAILABLE',
             409,
             '阿禾此刻不在这里，先看看他今日的船期。',
-          );
-        }
-        const progress = await listCultivatorStories(
-          actor.cultivatorId,
-          'main',
-          tx,
-        );
-        if (worldPlayerAheStoryStateOf(progress)) {
-          throw new WorldPlayerError(
-            'WORLD_AHE_UNAVAILABLE',
-            409,
-            '主线剧情中，阿禾暂不闲谈。',
           );
         }
         const existing = await getWorldPlayerNpcRelation(

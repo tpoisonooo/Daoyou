@@ -352,11 +352,16 @@ function HarvestSection({
         </p>
       ) : !transitionText && stock.recoverThresholdPercent !== undefined ? (
         <p className="text-ink-secondary mt-1 text-xs leading-5">
-          存量低于容量的 {numberText(stock.recoverThresholdPercent)}%
-          会转薄
-          {stock.dormantDays === undefined
-            ? '。'
-            : `；采空会进入 ${numberText(stock.dormantDays)} 日枯竭期。`}
+          存量低于容量的 {numberText(stock.recoverThresholdPercent)}% 会转薄
+          {stock.dormantDays === undefined ? (
+            '。'
+          ) : (
+            <>
+              {'；采空会进入 '}
+              {numberText(stock.dormantDays)}
+              {' 日枯竭期。'}
+            </>
+          )}
         </p>
       ) : null}
     </section>
@@ -589,9 +594,7 @@ export function WorldPlacePanel({
             </>
           ) : null}
         </p>
-        <h3
-          className={`${leadTone} text-sm leading-6 font-semibold`}
-        >
+        <h3 className={`${leadTone} text-sm leading-6 font-semibold`}>
           {leadFact?.text ?? '此处暂无新的动静。'}
         </h3>
         {view.stocks.map((item) => (

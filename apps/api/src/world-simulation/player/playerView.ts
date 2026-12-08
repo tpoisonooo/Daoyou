@@ -41,6 +41,7 @@ import {
   type WorldNpcPlayerRelationV1,
   type WorldNpcStateV1,
 } from '@daoyou/game-domain/world-simulation';
+import { rewindToUnwatchedPerformance } from '@daoyou/game-rules/story';
 import { worldStockGrowthMode } from '@daoyou/game-rules/world-simulation';
 import {
   getRuntimeEnvironment,
@@ -259,8 +260,9 @@ export function worldPlayerAheStoryStateOf(
     } catch {
       continue;
     }
+    const normalized = rewindToUnwatchedPerformance(chapter, entry);
     const beat = chapter.beats.find(
-      (candidate) => candidate.id === entry.beatId,
+      (candidate) => candidate.id === normalized.beatId,
     );
     if (!beat || !('script' in beat) || !beat.script) continue;
     if (!AHE_CAST_SCRIPTS.has(beat.script)) continue;
@@ -270,7 +272,7 @@ export function worldPlayerAheStoryStateOf(
     if (!location) continue;
     return {
       storyId: entry.storyId,
-      beatId: entry.beatId,
+      beatId: normalized.beatId,
       mode: 'pinned',
       location,
     };
@@ -632,19 +634,21 @@ function factsOf(input: {
     );
   }
 
-  if (input.ahe.status === 'active') {
-    drafts.push(
-      factDraft(
-        'public',
-        'content',
-        input.ahe.present
-          ? `阿禾的船今日靠${input.place.displayName}。`
-          : `阿禾今日在${input.ahe.location.displayName}。`,
-        true,
-      ),
-    );
-  } else {
-    drafts.push(factDraft('public', 'world', '阿禾不在渡口。'));
+  if (!input.ahe.story) {
+    if (input.ahe.status === 'active') {
+      drafts.push(
+        factDraft(
+          'public',
+          'content',
+          input.ahe.present
+            ? `阿禾的船今日靠${input.place.displayName}。`
+            : `阿禾今日在${input.ahe.location.displayName}。`,
+          true,
+        ),
+      );
+    } else {
+      drafts.push(factDraft('public', 'world', '阿禾不在渡口。'));
+    }
   }
 
   for (const cache of input.caches) {
