@@ -1,3 +1,4 @@
+import type { ResourceChangeDescriptor } from '@daoyou/contracts/resources';
 import type {
   WorldAheRelationRefreshRequestV1,
   WorldCacheClaimRequestV1,
@@ -7,11 +8,11 @@ import type {
   WorldPlayerPlaceId,
   WorldPlayerRelationViewV1,
 } from '@daoyou/contracts/world-simulation';
-import type { ResourceChangeDescriptor } from '@daoyou/contracts/resources';
 import {
   AHE_RELATION_POLICY,
   BAISHUI_RESOURCE_IDS,
   SOURCE_REFS,
+  WORLD_SIMULATION_SEED_PAYLOAD,
   WORLD_SIMULATION_WORLD_ID,
 } from '@daoyou/game-content/world-simulation';
 import {
@@ -20,6 +21,7 @@ import {
   formatWorldAmount,
   parseWorldAmount,
   sameWorldLocation,
+  type WorldCacheV1,
   type WorldKnowledgeRef,
   type WorldLocationRef,
   type WorldRelationScores,
@@ -27,18 +29,23 @@ import {
 import { Inject, Injectable } from '@nestjs/common';
 import { grantInventory } from '@server/inventory/operations.js';
 import type { ActiveCultivatorRef } from '@server/lib/auth/types.js';
+import type { DbTransaction } from '@server/lib/drizzle/db.js';
+import { listCultivatorStories } from '@server/lib/repositories/storyRepository.js';
 import { upsertNpcPlayerRelationCas } from '@server/lib/repositories/world-simulation/actorRepository.js';
 import {
-  WorldSimulationNotFoundError,
-} from '@server/lib/repositories/world-simulation/errors.js';
+  claimCacheCas,
+  listCaches,
+  lockCache,
+} from '@server/lib/repositories/world-simulation/cacheRepository.js';
+import { WorldSimulationNotFoundError } from '@server/lib/repositories/world-simulation/errors.js';
 import {
-  getWorldPlayerNpcRelation,
-} from '@server/lib/repositories/world-simulation/playerViewRepository.js';
-import { listCultivatorStories } from '@server/lib/repositories/storyRepository.js';
-import {
-  advanceWorldRevision,
-  lockWorldState,
-} from '@server/lib/repositories/world-simulation/worldStateRepository.js';
+  WORLD_LEDGER_EXTERNAL_IDS,
+  ensureWorldCacheEscrowBacking,
+  insertLedgerEntry,
+  worldExternalLedgerAccount,
+  worldLedgerCacheQuantities,
+  worldLedgerItemResourceIndex,
+} from '@server/lib/repositories/world-simulation/ledgerRepository.js';
 import {
   getWorldPlayerAction,
   recordWorldPlayerAction,
@@ -48,30 +55,28 @@ import {
   getWorldPlayerDiscovery,
   insertWorldPlayerDiscoveryIfAbsent,
 } from '@server/lib/repositories/world-simulation/playerDiscoveryRepository.js';
-import {
-  claimCacheCas,
-  listCaches,
-  lockCache,
-} from '@server/lib/repositories/world-simulation/cacheRepository.js';
+import { getWorldPlayerNpcRelation } from '@server/lib/repositories/world-simulation/playerViewRepository.js';
 import {
   lockLocationStock,
   updateLocationStockCas,
 } from '@server/lib/repositories/world-simulation/stockRepository.js';
 import {
+  advanceWorldRevision,
+  lockWorldState,
+} from '@server/lib/repositories/world-simulation/worldStateRepository.js';
+import {
   PlayerCommandExecutor,
   type CommittedCommand,
 } from '@server/player/application/state/CommandExecutors.js';
-import {
-  assembleWorldSimulationCatalog,
-} from '../application/catalogState.js';
+import { assembleWorldSimulationCatalog } from '../application/catalogState.js';
 import { sha256ContentHash } from '../application/programHash.js';
+import { WorldPlayerError } from './playerErrors.js';
 import {
   actionItemViews,
   cacheItemGrants,
   herbGrant,
   herbGrantView,
 } from './playerItems.js';
-import { WorldPlayerError } from './playerErrors.js';
 import {
   isSilentPlayerLocation,
   playerPlaceLocation,
@@ -84,6 +89,13 @@ const HERB_STOCK_REF = {
   location: FOOTHILL,
   resourceId: BAISHUI_RESOURCE_IDS.herb,
 } as const;
+
+const LEDGER_ITEM_RESOURCES = worldLedgerItemResourceIndex(
+  WORLD_SIMULATION_SEED_PAYLOAD.resources.map((seed) => ({
+    resourceId: seed.resource.resourceId,
+    itemIds: seed.itemIds,
+  })),
+);
 
 export interface HarvestCommandResult {
   harvested: WorldPlayerGrantedItemViewV1[];
@@ -136,10 +148,7 @@ function assertReplayFingerprint(
   }
 }
 
-function assertExpectedWorldRevision(
-  actual: number,
-  expected: number,
-): void {
+function assertExpectedWorldRevision(actual: number, expected: number): void {
   if (actual !== expected) {
     throw new WorldPlayerError(
       'WORLD_STALE_REVISION',
@@ -173,7 +182,54 @@ function assertSilentHarvestLocation(location: WorldLocationRef): void {
   }
 }
 
-function maxScores(scores: readonly WorldRelationScores[]): WorldRelationScores {
+/**
+ * Cache items that are tracked by the world ledger are physically held in the
+ * cache-storage external until a player claims them. Fixed props (the pharmacy
+ * tally and gatherer knife) never enter the ledger. An available cache that
+ * predates escrow is first backfilled from its source actor by the guarded
+ * ledger helper; the claim itself only moves escrowed stock into player bags.
+ */
+async function transferCacheEscrowToPlayerBags(
+  tx: DbTransaction,
+  cache: WorldCacheV1,
+  worldRevision: number,
+): Promise<void> {
+  const ledgerItems = worldLedgerCacheQuantities(
+    cache.items,
+    LEDGER_ITEM_RESOURCES,
+  );
+  if (ledgerItems.length === 0) return;
+  await ensureWorldCacheEscrowBacking(tx, {
+    worldId: WORLD_ID,
+    worldRevision,
+    backingRef: cache.cacheId,
+    sourceActor: cache.sourceActor,
+    items: ledgerItems,
+  });
+  for (const cached of ledgerItems) {
+    await insertLedgerEntry(tx, {
+      worldId: WORLD_ID,
+      applicationId: null,
+      factIndex: null,
+      worldRevision,
+      resourceId: cached.resourceId,
+      from: worldExternalLedgerAccount(
+        cached.resourceId,
+        WORLD_LEDGER_EXTERNAL_IDS.cacheStorage,
+      ),
+      to: worldExternalLedgerAccount(
+        cached.resourceId,
+        WORLD_LEDGER_EXTERNAL_IDS.playerBags,
+      ),
+      amount: formatWorldAmount(BigInt(cached.quantity)),
+      reason: 'other',
+    });
+  }
+}
+
+function maxScores(
+  scores: readonly WorldRelationScores[],
+): WorldRelationScores {
   return WorldRelationScoresSchema.parse({
     familiarity: Math.max(...scores.map((score) => score.familiarity)),
     trust: Math.max(...scores.map((score) => score.trust)),
@@ -302,6 +358,23 @@ export class WorldSimulationPlayerActionsService {
           amount: nextAmount,
           capacity: stock.capacity,
           lastSettledTick: stock.lastSettledTick,
+        });
+        await insertLedgerEntry(tx, {
+          worldId: WORLD_ID,
+          applicationId: null,
+          factIndex: null,
+          worldRevision: world.revision + 1,
+          resourceId: HERB_STOCK_REF.resourceId,
+          from: {
+            resourceId: HERB_STOCK_REF.resourceId,
+            account: { kind: 'location', location: FOOTHILL },
+          },
+          to: worldExternalLedgerAccount(
+            HERB_STOCK_REF.resourceId,
+            WORLD_LEDGER_EXTERNAL_IDS.playerBags,
+          ),
+          amount: formatWorldAmount(BigInt(request.amount)),
+          reason: 'harvest',
         });
         const advanced = await advanceWorldRevision(tx, {
           worldId: WORLD_ID,
@@ -504,6 +577,7 @@ export class WorldSimulationPlayerActionsService {
           );
         }
         const { grants, views } = cacheItemGrants(cache.items);
+        await transferCacheEscrowToPlayerBags(tx, cache, world.revision + 1);
         await grantInventory(actor.cultivatorId, grants, tx, false);
         await claimCacheCas(tx, {
           worldId: WORLD_ID,
