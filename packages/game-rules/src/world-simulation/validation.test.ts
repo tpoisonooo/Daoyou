@@ -189,6 +189,15 @@ function npcTerminal(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function stockSettle(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'stock.settle',
+    stock: herbAtFoothill,
+    expectedRevision: 2,
+    ...overrides,
+  };
+}
+
 function relationUpsert(overrides: Record<string, unknown> = {}) {
   return {
     op: 'relation.upsert',
@@ -700,6 +709,82 @@ describe('static world mutation validation', () => {
         code,
       );
     }
+  });
+
+  it('accepts only world-proposed settlements of naturally growing stocks', () => {
+    const settle = stockSettle();
+    expect(
+      validate({ actor: actors.world, program: makeProgram([settle]) }).ok,
+    ).toBe(true);
+    expect(
+      validate({
+        actor: actors.world,
+        program: makeProgram([settle, stockSettle({ stock: herbAtFerry })]),
+      }).ok,
+    ).toBe(true);
+
+    expectRejection(
+      validate({ actor: actors.wanqiao, program: makeProgram([settle]) }),
+      'unauthorized_actor',
+    );
+
+    const cases: Array<[unknown, WorldSimulationRejectionCode]> = [
+      [
+        stockSettle({
+          stock: { location: foothill, resourceId: 'herb.unknown' },
+        }),
+        'unknown_resource',
+      ],
+      [
+        stockSettle({
+          stock: {
+            location: { kind: 'area', areaId: 'TN_YUE_01', placeId: 'nowhere' },
+            resourceId: HERB,
+          },
+        }),
+        'unknown_location',
+      ],
+      [
+        stockSettle({ stock: { location: foothill, resourceId: SAND } }),
+        'resource_not_growth_capable',
+      ],
+    ];
+    for (const [op, code] of cases) {
+      expectRejection(
+        validate({ actor: actors.world, program: makeProgram([op]) }),
+        code,
+      );
+    }
+
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: rawProgram([stockSettle({ expectedRevision: -1 })]),
+      }),
+      'invalid_program',
+    );
+
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([settle, settle]),
+      }),
+      'duplicate_identifier',
+    );
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([settle, stockSettle({ stock: herbAtFerry })]),
+        budgets: {
+          ...WORLD_SIMULATION_BUDGETS_V1,
+          maxOpsPerKind: {
+            ...WORLD_SIMULATION_BUDGETS_V1.maxOpsPerKind,
+            'stock.settle': 1,
+          },
+        },
+      }),
+      'budget_exceeded',
+    );
   });
 
   it('enforces operation, per-resource and cache-item budgets', () => {

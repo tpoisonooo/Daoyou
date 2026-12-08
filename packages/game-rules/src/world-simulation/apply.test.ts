@@ -6,6 +6,8 @@ import {
   type WorldSimulationPlanV1,
   type WorldSimulationResultV1,
 } from './apply.js';
+import { WorldGrowthRuleV1Schema } from './catalog.js';
+import { settleWorldStockGrowth } from './growth.js';
 import { verifyWorldTransitionVerdict } from './hash.js';
 import type { WorldSimulationRejectionCode } from './rejections.js';
 import { applyWorldSimulationDeltas, worldResourceTotal } from './state.js';
@@ -20,6 +22,7 @@ import {
   ferry,
   foothill,
   herbItem,
+  herbResource,
   knifeItem,
   makeCatalog,
   makeProgram,
@@ -151,6 +154,59 @@ function populationOp(overrides: Record<string, unknown> = {}) {
     departures: '0',
     ...overrides,
   };
+}
+
+function settleOp(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'stock.settle',
+    stock: { location: ferry, resourceId: HERB },
+    expectedRevision: 3,
+    ...overrides,
+  };
+}
+
+type FixtureStock = {
+  stock: {
+    resourceId: string;
+    location: { kind: string; placeId?: string };
+  };
+  amount: string;
+  [key: string]: unknown;
+};
+
+/** makeState with the ferry herb stock filled to its 150 capacity. */
+function fullFerryState(): Record<string, unknown> {
+  const state = makeState();
+  const stocks = state.stocks as FixtureStock[];
+  return {
+    ...state,
+    stocks: stocks.map((stock) =>
+      stock.stock.location.placeId === ferry.placeId
+        ? { ...stock, amount: '150' }
+        : stock,
+    ),
+  };
+}
+
+const ferrySpringRule = WorldGrowthRuleV1Schema.parse({
+  version: 1,
+  growthRuleId: 'growth.baijie-root.spring.ferry',
+  resourceId: HERB,
+  location: ferry,
+  amountPerWorldDay: '10',
+  maxAmountPerApplication: '60',
+});
+
+function findFerryStock(
+  stocks: ReadonlyArray<{
+    stock: { location: { kind: string; placeId?: string } };
+  }>,
+) {
+  return stocks.find(
+    (stock) =>
+      stock.stock.location.kind === 'area' &&
+      stock.stock.location.placeId === ferry.placeId,
+  );
 }
 
 const fullProgram = makeProgram([
@@ -1944,5 +2000,177 @@ describe('pure world transition reducer', () => {
       }),
       'invalid_state',
     );
+  });
+});
+
+describe('full-stock settlement', () => {
+  it('advances the cursor of a full stock without amount or ledger movement', () => {
+    const state = fullFerryState();
+    const result = expectOk(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([settleOp()]),
+        state,
+        tick: 101,
+      }),
+    );
+
+    expect(result.facts).toEqual([
+      {
+        kind: 'stock.settled',
+        stock: { location: ferry, resourceId: HERB },
+        fromTick: 90,
+        toTick: 101,
+      },
+    ]);
+    expect(result.ledger).toEqual([]);
+    expect(result.stateDeltas.ledger).toEqual([]);
+
+    const ferryStock = findFerryStock(result.stateDeltas.stocks);
+    expect(ferryStock).toMatchObject({
+      amount: '150',
+      revision: 4,
+      lastSettledTick: 101,
+    });
+
+    const before = parseState(state);
+    const after = applyWorldSimulationDeltas(before, result.stateDeltas);
+    expect(worldResourceTotal(after, HERB)).toBe(
+      worldResourceTotal(before, HERB),
+    );
+    expect(findFerryStock(after.stocks)).toMatchObject({
+      amount: '150',
+      revision: 4,
+      lastSettledTick: 101,
+    });
+  });
+
+  it('rejects non-world proposers, non-full stocks, stale revisions and repeated settlement', () => {
+    expectFailure(
+      runTransition({
+        actor: actors.wanqiao,
+        program: makeProgram([settleOp()]),
+        state: fullFerryState(),
+        tick: 101,
+      }),
+      'unauthorized_actor',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([settleOp()]),
+        state: makeState(),
+        tick: 101,
+      }),
+      'capacity_not_full',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([settleOp({ expectedRevision: 2 })]),
+        state: fullFerryState(),
+        tick: 101,
+      }),
+      'stale_stock_revision',
+    );
+
+    const growThenSettle = makeProgram([
+      growthOp('22'),
+      settleOp({
+        stock: { location: foothill, resourceId: HERB },
+        expectedRevision: 2,
+      }),
+    ]);
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: growThenSettle,
+        state: makeState(),
+        tick: 101,
+      }),
+      'duplicate_identifier',
+    );
+
+    const settledState = applyWorldSimulationDeltas(
+      parseState(fullFerryState()),
+      expectOk(
+        runTransition({
+          actor: actors.world,
+          program: makeProgram([settleOp()]),
+          state: fullFerryState(),
+          tick: 101,
+        }),
+      ).stateDeltas,
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([settleOp({ expectedRevision: 4 })]),
+        state: settledState,
+        tick: 101,
+      }),
+      'duplicate_identifier',
+    );
+  });
+
+  it('turns a post-harvest window into one world day instead of a multi-day burst', () => {
+    const settled = expectOk(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([settleOp()]),
+        state: fullFerryState(),
+        tick: 101,
+      }),
+    );
+    const afterSettle = applyWorldSimulationDeltas(
+      parseState(fullFerryState()),
+      settled.stateDeltas,
+    );
+    expect(findFerryStock(afterSettle.stocks)).toMatchObject({
+      amount: '150',
+      lastSettledTick: 101,
+    });
+
+    const harvested = expectOk(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([
+          transferOp(ferryHerbAccount, wanqiaoHerb, '100'),
+        ]),
+        state: afterSettle,
+        tick: 101,
+      }),
+    );
+    const afterHarvest = applyWorldSimulationDeltas(
+      afterSettle,
+      harvested.stateDeltas,
+    );
+    const harvestedFerry = findFerryStock(afterHarvest.stocks);
+    expect(harvestedFerry).toMatchObject({
+      amount: '50',
+      revision: 5,
+      lastSettledTick: 101,
+    });
+    if (!harvestedFerry) throw new Error('Ferry stock missing');
+
+    const daily = settleWorldStockGrowth({
+      stock: harvestedFerry,
+      resource: herbResource,
+      growthRule: ferrySpringRule,
+      currentTick: 102,
+    });
+    if (!daily.ok) throw new Error(daily.rejection.message);
+    expect(daily.settlement.daysElapsed).toBe(1);
+    expect(daily.settlement.grown).toBe('10');
+
+    const staleCursor = settleWorldStockGrowth({
+      stock: { ...harvestedFerry, lastSettledTick: 90 },
+      resource: herbResource,
+      growthRule: ferrySpringRule,
+      currentTick: 102,
+    });
+    if (!staleCursor.ok) throw new Error(staleCursor.rejection.message);
+    expect(staleCursor.settlement.daysElapsed).toBe(12);
+    expect(staleCursor.settlement.grown).toBe('100');
   });
 });

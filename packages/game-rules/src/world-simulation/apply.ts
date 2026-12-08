@@ -569,6 +569,82 @@ function applyGrowth(
   return null;
 }
 
+/**
+ * Advances a full stock's settlement cursor without touching its amount or the
+ * ledger. The stock cursor already equals the current tick after a stock.grown
+ * or stock.settled fact, so an equal cursor plus a same-program stock fact both
+ * prove this world day is settled; a second settlement is rejected instead of
+ * double-counting it.
+ */
+function applyStockSettle(
+  op: Extract<WorldMutationProgramV1['ops'][number], { op: 'stock.settle' }>,
+  opIndex: number,
+  context: ApplyContext,
+  working: WorkingState,
+): WorldSimulationRejection | null {
+  const opContext = { opIndex, op: op.op } as const;
+  const key = worldStockKey(op.stock);
+  const stock = working.stocks.get(key);
+  if (!stock) {
+    return rejection(
+      'unknown_stock',
+      'The settle stock does not exist',
+      opContext,
+    );
+  }
+  if (stock.revision !== op.expectedRevision) {
+    return rejection(
+      'stale_stock_revision',
+      `Stock ${key} is at revision ${stock.revision}`,
+      opContext,
+    );
+  }
+  if (BigInt(stock.amount) !== BigInt(stock.capacity)) {
+    return rejection(
+      'capacity_not_full',
+      `Stock ${key} holds ${stock.amount}/${stock.capacity} and cannot settle`,
+      opContext,
+    );
+  }
+  if (context.tick < stock.lastSettledTick) {
+    return rejection(
+      'tick_regression',
+      `Settle tick ${context.tick} precedes lastSettledTick ${stock.lastSettledTick} for ${key}`,
+      opContext,
+    );
+  }
+  const alreadySettled =
+    context.tick === stock.lastSettledTick ||
+    working.facts.some(
+      (fact) =>
+        (fact.kind === 'stock.grown' || fact.kind === 'stock.settled') &&
+        worldStockKey(fact.stock) === key,
+    );
+  if (alreadySettled) {
+    return rejection(
+      'duplicate_identifier',
+      `Stock ${key} already settled at tick ${context.tick}`,
+      opContext,
+    );
+  }
+  if (stock.revision >= Number.MAX_SAFE_INTEGER) {
+    return rejection(
+      'stock_revision_overflow',
+      'Stock revision overflow',
+      opContext,
+    );
+  }
+  working.stocks.set(key, { ...stock, lastSettledTick: context.tick });
+  working.changedStocks.add(key);
+  working.facts.push({
+    kind: 'stock.settled',
+    stock: op.stock,
+    fromTick: stock.lastSettledTick,
+    toTick: context.tick,
+  });
+  return null;
+}
+
 function applyPopulation(
   op: Extract<
     WorldMutationProgramV1['ops'][number],
@@ -1196,6 +1272,8 @@ function applyOperation(
       return applyAssertions(op, opIndex, context, working);
     case 'stock.grow':
       return applyGrowth(op, opIndex, context, working);
+    case 'stock.settle':
+      return applyStockSettle(op, opIndex, context, working);
     case 'stock.transfer':
       return applyTransfer(op, opIndex, context, working);
     case 'population.transition':

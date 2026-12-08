@@ -545,9 +545,10 @@ export function evaluateGrowthSettlement(input: {
 }
 
 /**
- * Loads durable stock.grown facts at the settlement ticks relevant to the
- * program. A fact at `lastSettledTick` proves that day window already settled,
- * and a fact at the current tick blocks another same-tick settlement.
+ * Loads durable stock.grown and stock.settled facts at the settlement ticks
+ * relevant to the program. A fact at `lastSettledTick` proves that day window
+ * already settled, and a fact at the current tick blocks another same-tick
+ * settlement.
  */
 export async function loadGrowthSettlementTicks(
   executor: DbExecutor,
@@ -580,7 +581,10 @@ export async function loadGrowthSettlementTicks(
     .where(
       and(
         eq(worldSimulationAppliedFacts.worldId, input.worldId),
-        eq(worldSimulationAppliedFacts.kind, 'stock.grown'),
+        inArray(worldSimulationAppliedFacts.kind, [
+          'stock.grown',
+          'stock.settled',
+        ]),
         inArray(
           worldSimulationAppliedFacts.tick,
           [...ticks].map((tick) => worldTickToDb(tick)),
@@ -590,7 +594,7 @@ export async function loadGrowthSettlementTicks(
   const result = new Map<string, Set<number>>();
   for (const row of rows) {
     const fact = WorldFactV1Schema.parse(row.fact);
-    if (fact.kind !== 'stock.grown') continue;
+    if (fact.kind !== 'stock.grown' && fact.kind !== 'stock.settled') continue;
     const key = worldStockKey(fact.stock);
     if (!stockKeys.has(key)) continue;
     const factTick = worldTickFromDb(row.tick);
