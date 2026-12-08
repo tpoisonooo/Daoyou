@@ -1,6 +1,9 @@
 import { InkButton } from '@app/components/ui/InkButton';
 import { InkChoiceButton } from '@app/components/ui/InkChoiceButton';
-import { useWorldPlaceController } from '@app/lib/resources/worldSimulation';
+import {
+  useWorldPlaceController,
+  type WorldClaimReveal,
+} from '@app/lib/resources/worldSimulation';
 import type {
   WorldPlaceActionViewV1,
   WorldPlayerActionKey,
@@ -168,6 +171,7 @@ function CacheSection({
   actions,
   pendingAction,
   readOnly,
+  claimReveal,
   onClaim,
 }: {
   cache: WorldPlayerCacheViewV1;
@@ -175,77 +179,96 @@ function CacheSection({
   actions: readonly WorldPlaceActionViewV1[];
   pendingAction?: string;
   readOnly: boolean;
+  claimReveal?: WorldClaimReveal;
   onClaim(): void;
 }) {
   const claim = gateAction(
     actionFor(actions, 'claim', cache.cacheId),
     readOnly,
   );
-  const sourceName = cache.source.displayName;
-  const displayName = `${sourceName}的遗物`;
   const deadline = cacheDeadlineText(cache, worldTick);
   const changed = cacheChangedText(cache);
+  const revealed =
+    claimReveal?.cacheId === cache.cacheId ? claimReveal : undefined;
+  const openedItems = cache.claimedByCurrentPlayer
+    ? (cache.items ?? revealed?.items)
+    : undefined;
+  const sourceName = cache.claimedByCurrentPlayer
+    ? (cache.source?.displayName ?? revealed?.sourceName)
+    : undefined;
   return (
-    <section aria-label={displayName} className="border-ink/10 border-t pt-3">
-      <h3 className="text-ink text-sm font-semibold">{displayName}</h3>
-      <p className="text-ink-secondary mt-0.5 text-xs leading-5">
-        原主：{sourceName}
-      </p>
-      {cache.items.length > 0 ? (
-        <ul className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-sm leading-6">
-          {cache.items.map((item) => (
-            <li key={`${item.itemId}:${item.quantity}`}>
-              {item.displayName}{' '}
-              <span className="font-mono tabular-nums">×{item.quantity}</span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-ink-secondary mt-1.5 text-sm">遗物已空。</p>
-      )}
+    <section
+      aria-label={cache.exterior.title}
+      className="border-ink/10 border-t pt-3"
+    >
+      <h3 className="text-ink text-sm font-semibold">{cache.exterior.title}</h3>
       {cache.status === 'available' ? (
-        <p className="text-ink-secondary mt-1 text-xs leading-5">
-          认领会一次取走全部物品；背包不足时不会扣下任何一件。
-        </p>
-      ) : null}
-      {deadline ? (
-        <p className="text-crimson mt-1 text-xs leading-5">{deadline}</p>
-      ) : null}
-      {cache.status === 'available' ? (
-        claim ? (
-          <InkButton
-            className="mt-2 min-h-11 w-full whitespace-normal"
-            variant="primary"
-            pending={pendingAction === `claim:${cache.cacheId}`}
-            disabled={Boolean(pendingAction) || !claim.enabled}
-            onClick={onClaim}
-          >
-            {claim.label}
-          </InkButton>
-        ) : (
-          <p className="text-ink-secondary mt-2 text-xs leading-5">
-            此刻无法认领这处遗物。
+        <>
+          <p className="text-ink-secondary mt-0.5 text-sm leading-6">
+            {cache.exterior.description}
           </p>
-        )
-      ) : cache.status === 'claimed' ? (
-        <p className="text-ink-secondary mt-2 text-xs leading-5">
-          {cache.claimedByCurrentPlayer
-            ? '你已认领了这处遗物。'
-            : `遗物已被取走${changed}。`}
-        </p>
+          <div className="mt-1.5 space-y-0.5 text-xs leading-5">
+            <p className="text-ink-secondary">
+              取回时会一次取走全部物品，不能只挑一件。
+            </p>
+            <p className="text-ink-secondary">
+              背包需有空位；腾不出手时，遗物会留在原处。
+            </p>
+          </div>
+          {deadline ? (
+            <p className="text-crimson mt-1 text-xs leading-5">{deadline}</p>
+          ) : null}
+          {claim ? (
+            <InkButton
+              className="mt-2 min-h-11 w-full whitespace-normal"
+              variant="primary"
+              pending={pendingAction === `claim:${cache.cacheId}`}
+              disabled={Boolean(pendingAction) || !claim.enabled}
+              onClick={onClaim}
+            >
+              {claim.label || '取回遗物'}
+            </InkButton>
+          ) : (
+            <p className="text-ink-secondary mt-2 text-xs leading-5">
+              此刻无法取回这处遗物。
+            </p>
+          )}
+          {claim && !claim.enabled && claim.disabledReason ? (
+            <p className="text-ink-secondary mt-1 text-xs leading-5">
+              {claim.disabledReason}
+            </p>
+          ) : null}
+        </>
+      ) : cache.claimedByCurrentPlayer ? (
+        <>
+          <p className="text-teal mt-1 text-xs leading-5">
+            已取回，清点所得已放入背包。
+          </p>
+          {sourceName ? (
+            <p className="text-ink-secondary mt-0.5 text-xs leading-5">
+              原主：{sourceName}
+            </p>
+          ) : null}
+          {openedItems && openedItems.length > 0 ? (
+            <ul className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-sm leading-6">
+              {openedItems.map((item) => (
+                <li key={`${item.itemId}:${item.quantity}`}>
+                  {item.displayName}{' '}
+                  <span className="font-mono tabular-nums">
+                    ×{item.quantity}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
       ) : (
-        <p className="text-ink-secondary mt-2 text-xs leading-5">
-          遗物已经朽坏散失{changed}。
+        <p className="text-ink-secondary mt-1 text-sm leading-5">
+          {cache.status === 'claimed'
+            ? `遗物已被取走${changed}。`
+            : `遗物已经朽坏散失${changed}。`}
         </p>
       )}
-      {cache.status === 'available' &&
-      claim &&
-      !claim.enabled &&
-      claim.disabledReason ? (
-        <p className="text-ink-secondary mt-1 text-xs leading-5">
-          {claim.disabledReason}
-        </p>
-      ) : null}
     </section>
   );
 }
@@ -669,6 +692,7 @@ export function WorldPlacePanel({
           actions={view.actions}
           pendingAction={controller.pendingAction}
           readOnly={readOnly}
+          claimReveal={controller.claimReveal}
           onClaim={() => void controller.claim(cache.cacheId)}
         />
       ))}

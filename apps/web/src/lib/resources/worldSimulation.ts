@@ -9,6 +9,7 @@ import {
   WorldHarvestMutationDataV1Schema,
   WorldPlayerPlaceViewV1Schema,
   type WorldPlayerActionKey,
+  type WorldPlayerCacheItemViewV1,
   type WorldPlayerPlaceId,
   type WorldPlayerPlaceViewV1,
 } from '@daoyou/contracts/world-simulation';
@@ -20,10 +21,21 @@ export function isWorldPlayerPlaceId(
   return (WORLD_PLAYER_PLACE_IDS as readonly string[]).includes(value);
 }
 
+/** Contents counted out after a successful claim, for the in-place reveal. */
+export type WorldClaimReveal = {
+  cacheId: string;
+  items: WorldPlayerCacheItemViewV1[];
+  sourceName?: string;
+};
+
 export type WorldActionFeedback = {
   tone: 'success' | 'info' | 'error';
   text: string;
   replayed?: boolean;
+  /** The opened cache contents a claim just granted. */
+  claim?: WorldClaimReveal;
+  /** The authoritative place view returned by a mutation. */
+  place?: WorldPlayerPlaceViewV1;
 };
 
 export class WorldSimulationRequestError extends Error {
@@ -194,17 +206,25 @@ export async function claimWorldCache(
     input,
   );
   const result = WorldCacheClaimMutationDataV1Schema.parse(data);
-  const summary = result.claimedItems
-    .map((item) => `${item.displayName} ×${item.quantity}`)
-    .join('、');
+  const openedCache = result.place.caches.find(
+    (cache) => cache.cacheId === cacheId,
+  );
   return {
     tone: replayed ? 'info' : 'success',
     text: replayed
-      ? '此前已认领过这处遗物，本次没有重复发放。'
-      : summary
-        ? `认领：${summary}。`
-        : '遗物已认领。',
+      ? '此前已取回过这处遗物，本次没有重复发放。'
+      : '遗物已取回。',
     replayed,
+    claim: {
+      cacheId,
+      items: result.claimedItems.map(({ itemId, displayName, quantity }) => ({
+        itemId,
+        displayName,
+        quantity,
+      })),
+      sourceName: openedCache?.source?.displayName,
+    },
+    place: result.place,
   };
 }
 
@@ -234,6 +254,8 @@ export type WorldPlaceQuery = {
   error?: string;
   isRefreshing: boolean;
   reload(): Promise<void>;
+  /** Applies a mutation's place view without a second round trip. */
+  apply(view: WorldPlayerPlaceViewV1): void;
 };
 
 export type WorldPlacePollOptions = {
@@ -296,6 +318,16 @@ export function useWorldPlace(
     return fetchAndStore();
   }, [fetchAndStore]);
 
+  const apply = useCallback((view: WorldPlayerPlaceViewV1) => {
+    // Invalidate any poll that started before this authoritative mutation view.
+    sequence.current += 1;
+    hasData.current = true;
+    setData(view);
+    setError(undefined);
+    setStatus('ready');
+    setIsRefreshing(false);
+  }, []);
+
   useEffect(() => {
     if (!enabled) {
       sequence.current += 1;
@@ -329,7 +361,7 @@ export function useWorldPlace(
     };
   }, [enabled, options?.pollMs, fetchAndStore]);
 
-  return { status, data, error, isRefreshing, reload };
+  return { status, data, error, isRefreshing, reload, apply };
 }
 
 function actionFor(
@@ -355,9 +387,11 @@ export function useWorldPlaceController(
   });
   const [pendingAction, setPendingAction] = useState<string>();
   const [feedback, setFeedback] = useState<WorldActionFeedback>();
+  const [claimReveal, setClaimReveal] = useState<WorldClaimReveal>();
   const mounted = useRef(true);
   const dataRef = useRef<WorldPlayerPlaceViewV1 | undefined>(query.data);
   const reloadRef = useRef(query.reload);
+  const applyRef = useRef(query.apply);
 
   useEffect(() => {
     dataRef.current = query.data;
@@ -366,6 +400,10 @@ export function useWorldPlaceController(
   useEffect(() => {
     reloadRef.current = query.reload;
   }, [query.reload]);
+
+  useEffect(() => {
+    applyRef.current = query.apply;
+  }, [query.apply]);
 
   useEffect(() => {
     mounted.current = true;
@@ -389,7 +427,13 @@ export function useWorldPlaceController(
         const result = await action(view);
         if (!mounted.current) return;
         setFeedback(result);
-        await reloadRef.current();
+        if (result.claim) setClaimReveal(result.claim);
+        if (result.place) {
+          dataRef.current = result.place;
+          applyRef.current(result.place);
+        } else {
+          await reloadRef.current();
+        }
       } catch (caught) {
         if (!mounted.current) return;
         const status =
@@ -421,6 +465,7 @@ export function useWorldPlaceController(
   return {
     ...query,
     feedback,
+    claimReveal,
     pendingAction,
     harvest: (amount: number) => {
       const view = dataRef.current;
