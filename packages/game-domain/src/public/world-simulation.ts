@@ -68,6 +68,7 @@ export {
   WorldRelationUpdatedFactSchema,
   WorldScheduleCreatedFactSchema,
   WorldStockGrownFactSchema,
+  WorldStockSettledFactSchema,
   WorldStockTransferredFactSchema,
 } from '../world-simulation/facts.js';
 export type { WorldFactV1 } from '../world-simulation/facts.js';
@@ -150,6 +151,7 @@ export {
   WorldRelationUpsertOperationSchema,
   WorldScheduleCreateOperationSchema,
   WorldStockGrowOperationSchema,
+  WorldStockSettleOperationSchema,
   WorldStockTransferOperationSchema,
 } from '../world-simulation/program.js';
 export type {

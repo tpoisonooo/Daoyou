@@ -189,6 +189,15 @@ function npcTerminal(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function stockSettle(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'stock.settle',
+    stock: herbAtFoothill,
+    expectedRevision: 2,
+    ...overrides,
+  };
+}
+
 function relationUpsert(overrides: Record<string, unknown> = {}) {
   return {
     op: 'relation.upsert',
@@ -702,6 +711,82 @@ describe('static world mutation validation', () => {
     }
   });
 
+  it('accepts only world-proposed settlements of naturally growing stocks', () => {
+    const settle = stockSettle();
+    expect(
+      validate({ actor: actors.world, program: makeProgram([settle]) }).ok,
+    ).toBe(true);
+    expect(
+      validate({
+        actor: actors.world,
+        program: makeProgram([settle, stockSettle({ stock: herbAtFerry })]),
+      }).ok,
+    ).toBe(true);
+
+    expectRejection(
+      validate({ actor: actors.wanqiao, program: makeProgram([settle]) }),
+      'unauthorized_actor',
+    );
+
+    const cases: Array<[unknown, WorldSimulationRejectionCode]> = [
+      [
+        stockSettle({
+          stock: { location: foothill, resourceId: 'herb.unknown' },
+        }),
+        'unknown_resource',
+      ],
+      [
+        stockSettle({
+          stock: {
+            location: { kind: 'area', areaId: 'TN_YUE_01', placeId: 'nowhere' },
+            resourceId: HERB,
+          },
+        }),
+        'unknown_location',
+      ],
+      [
+        stockSettle({ stock: { location: foothill, resourceId: SAND } }),
+        'resource_not_growth_capable',
+      ],
+    ];
+    for (const [op, code] of cases) {
+      expectRejection(
+        validate({ actor: actors.world, program: makeProgram([op]) }),
+        code,
+      );
+    }
+
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: rawProgram([stockSettle({ expectedRevision: -1 })]),
+      }),
+      'invalid_program',
+    );
+
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([settle, settle]),
+      }),
+      'duplicate_identifier',
+    );
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([settle, stockSettle({ stock: herbAtFerry })]),
+        budgets: {
+          ...WORLD_SIMULATION_BUDGETS_V1,
+          maxOpsPerKind: {
+            ...WORLD_SIMULATION_BUDGETS_V1.maxOpsPerKind,
+            'stock.settle': 1,
+          },
+        },
+      }),
+      'budget_exceeded',
+    );
+  });
+
   it('enforces operation, per-resource and cache-item budgets', () => {
     const nineCaches = Array.from({ length: 9 }, (_, index) =>
       cacheCreate({
@@ -870,6 +955,98 @@ describe('static world mutation validation', () => {
       ]),
     });
     expect(voluntary.ok).toBe(true);
+  });
+
+  it('keeps the silent-zone exception narrow for approved moves and world harvests', () => {
+    const silentCatalog = makeCatalog({
+      storyProtection: makeStoryProtection({ silentLocations: [ferry] }),
+      stewardedLocationsByActor: {
+        'npc:ahe': [foothill, ferry],
+        'faction:wanqiao': [foothill],
+        'faction:huangfeng': [ferry],
+        'aggregate:baishui-town-populace': [town],
+      },
+    });
+    const approvedSilentMove = validate({
+      actor: actors.ahe,
+      program: makeProgram([
+        npcMove({
+          npc: actors.ahe,
+          toLocation: ferry,
+          evidenceRefs: [evidence.storyBeatMineBaishui],
+        }),
+      ]),
+      catalog: silentCatalog,
+    });
+    expect(approvedSilentMove.ok).toBe(true);
+
+    const cases: Array<
+      [WorldActorRef, unknown, WorldSimulationRejectionCode, unknown?]
+    > = [
+      [
+        actors.ahe,
+        makeProgram([
+          npcMove({
+            npc: actors.ahe,
+            toLocation: ferry,
+            evidenceRefs: [evidence.storyBeatMineBaishui],
+          }),
+        ]),
+        'story_protected_actor',
+        makeCatalog({
+          storyProtection: makeStoryProtection({ silentLocations: [ferry] }),
+          stewardedLocationsByActor: { 'npc:ahe': [foothill] },
+        }),
+      ],
+      [
+        actors.world,
+        makeProgram([npcMove({ npc: actors.changqi, toLocation: ferry })]),
+        'silent_location',
+        silentCatalog,
+      ],
+      [
+        actors.world,
+        makeProgram([transfer(ferryHerb, townHerb, { reason: 'transport' })]),
+        'silent_location',
+        silentCatalog,
+      ],
+      [
+        actors.huangfeng,
+        makeProgram([transfer(ferryHerb, townHerb, { reason: 'harvest' })]),
+        'silent_location',
+        silentCatalog,
+      ],
+      [
+        actors.world,
+        makeProgram([transfer(townHerb, ferryHerb, { reason: 'harvest' })]),
+        'silent_location',
+        silentCatalog,
+      ],
+      [
+        actors.world,
+        makeProgram([populationTransition()]),
+        'silent_location',
+        makeCatalog({
+          storyProtection: makeStoryProtection({ silentLocations: [town] }),
+        }),
+      ],
+    ];
+    for (const [actor, program, code, catalog] of cases) {
+      expectRejection(validate({ actor, program, catalog }), code);
+    }
+
+    const worldHarvestOut = validate({
+      actor: actors.world,
+      program: makeProgram([transfer(ferryHerb, townHerb)]),
+      catalog: silentCatalog,
+    });
+    expect(worldHarvestOut.ok).toBe(true);
+    const worldHarvestToActor = validate({
+      actor: actors.world,
+      program: makeProgram([transfer(ferryHerb, wanqiaoHerb)]),
+      catalog: silentCatalog,
+    });
+    expect(worldHarvestToActor.ok).toBe(true);
   });
 
   it('rejects evidence the actor cannot know and decisions used as evidence', () => {

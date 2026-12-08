@@ -43,6 +43,7 @@ export const WORLD_SIMULATION_REJECTION_CODES = [
   'insufficient_stock',
   'insufficient_balance',
   'capacity_exceeded',
+  'capacity_not_full',
   'cache_already_exists',
   'cache_unavailable',
   'stale_cache_revision',

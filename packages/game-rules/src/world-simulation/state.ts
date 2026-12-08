@@ -61,6 +61,8 @@ export const WorldSimulationScheduleV1Schema = z.strictObject({
   worldId: WorldWorldIdSchema,
   scheduleId: WorldStableIdSchema,
   dueTick: WorldTickSchema,
+  repeatEveryTicks: z.number().int().min(1).max(3650).nullable().optional(),
+  handlerKey: WorldStableIdSchema.nullable().optional(),
   actor: WorldActorRefSchema,
   intent: WorldTransitionIntentSchema,
   createdRevision: WorldRevisionSchema,

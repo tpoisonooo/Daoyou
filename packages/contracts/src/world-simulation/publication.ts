@@ -25,6 +25,7 @@ import { WORLD_SIMULATION_MESSAGE_DEFINITIONS } from './subjects.js';
  */
 const WORLD_APPLIED_FACT_REF_KIND_MAP = {
   'stock.grown': true,
+  'stock.settled': true,
   'stock.transferred': true,
   'population.transitioned': true,
   'cache.created': true,
@@ -47,6 +48,7 @@ export const WORLD_APPLIED_FACT_REF_KINDS = Object.keys(
  * Compact fact references are stable projection keys, never authoritative
  * fact bodies. Producers should use the domain identity helpers:
  * - stock.grown: worldStockKey(stock)
+ * - stock.settled: worldStockKey(stock)
  * - stock.transferred: `${worldResourceLedgerAccountKey(from)}>${worldResourceLedgerAccountKey(to)}`
  * - population.transitioned: cohortId
  * - cache.created / cache.claimed / cache.decayed: cacheId

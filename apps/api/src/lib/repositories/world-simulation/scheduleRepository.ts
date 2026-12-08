@@ -21,12 +21,13 @@ import { randomUUID } from 'crypto';
 import {
   and,
   asc,
+  count,
   eq,
   inArray,
   isNotNull,
   isNull,
-  lte,
   lt,
+  lte,
   or,
   sql,
 } from 'drizzle-orm';
@@ -342,6 +343,8 @@ export async function listSchedules(
       worldId: schedule.worldId,
       scheduleId: schedule.scheduleId,
       dueTick: schedule.dueTick,
+      repeatEveryTicks: schedule.repeatEveryTicks,
+      handlerKey: schedule.handlerKey,
       actor: schedule.actor,
       intent: schedule.intent,
       createdRevision,
@@ -398,10 +401,17 @@ export async function insertScheduleIfAbsent(
   if (!existing) {
     throw new Error('Schedule insert was ignored without an existing row');
   }
+  const effectiveRepeat = existing.repeatEveryTicks ?? repeatEveryTicks;
+  const dueTickMatches =
+    existing.dueTick === dueTick ||
+    (effectiveRepeat !== null &&
+      existing.dueTick > dueTick &&
+      (existing.dueTick - dueTick) % effectiveRepeat === 0);
   if (
-    existing.dueTick !== dueTick ||
-    existing.repeatEveryTicks !== repeatEveryTicks ||
-    existing.handlerKey !== handlerKey ||
+    !dueTickMatches ||
+    (existing.repeatEveryTicks !== null &&
+      existing.repeatEveryTicks !== repeatEveryTicks) ||
+    (existing.handlerKey !== null && existing.handlerKey !== handlerKey) ||
     worldActorKeyOf(existing.actor) !== actorKey ||
     canonicalizeWorldSimulationJson(existing.intent) !==
       canonicalizeWorldSimulationJson(intent) ||
@@ -413,6 +423,29 @@ export async function insertScheduleIfAbsent(
       `${input.worldId}/${input.scheduleId}`,
       'stored schedule differs from the requested schedule',
     );
+  }
+  const repeatUpgrade =
+    existing.repeatEveryTicks === null && repeatEveryTicks !== null;
+  const handlerUpgrade = existing.handlerKey === null && handlerKey !== null;
+  if (repeatUpgrade || handlerUpgrade) {
+    const [upgraded] = await executor
+      .update(worldSimulationSchedules)
+      .set({
+        repeatEveryTicks,
+        handlerKey,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(worldSimulationSchedules.worldId, input.worldId),
+          eq(worldSimulationSchedules.scheduleId, input.scheduleId),
+        ),
+      )
+      .returning();
+    if (!upgraded) {
+      throw new Error('Schedule legacy upgrade was ignored');
+    }
+    return { created: false, schedule: toSchedule(upgraded) };
   }
   return { created: false, schedule: existing };
 }
@@ -454,6 +487,8 @@ export async function claimDueSchedules(
     limit: number;
     leaseMs: number;
     now?: Date;
+    /** Empty means no route is handled; omitted means every schedule. */
+    handlerKeys?: readonly string[];
   },
 ): Promise<ClaimedWorldSchedule[]> {
   if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 64) {
@@ -462,6 +497,15 @@ export async function claimDueSchedules(
   if (!Number.isFinite(input.leaseMs) || input.leaseMs <= 0) {
     throw new Error('Schedule claim lease must be positive');
   }
+  const handlerKeys =
+    input.handlerKeys === undefined
+      ? null
+      : [
+          ...new Set(
+            input.handlerKeys.map((key) => ScheduleHandlerKeySchema.parse(key)),
+          ),
+        ];
+  if (handlerKeys !== null && handlerKeys.length === 0) return [];
   const now = input.now ?? new Date();
   const leaseUntil = new Date(now.getTime() + input.leaseMs);
   const dueTick = worldTickToDb(WorldTickSchema.parse(input.dueTick));
@@ -473,6 +517,9 @@ export async function claimDueSchedules(
         eq(worldSimulationSchedules.worldId, input.worldId),
         lte(worldSimulationSchedules.dueTick, dueTick),
         inArray(worldSimulationSchedules.status, ['pending', 'claimed']),
+        handlerKeys === null
+          ? undefined
+          : inArray(worldSimulationSchedules.handlerKey, handlerKeys),
         or(
           isNull(worldSimulationSchedules.leaseUntil),
           lt(worldSimulationSchedules.leaseUntil, now),
@@ -525,6 +572,30 @@ export async function claimDueSchedules(
     leaseUntil,
     leaseToken,
   }));
+}
+
+/**
+ * Pre-advance guard: due schedules with a runtime handler must be settled
+ * before the clock rolls. Unhandled rows (handler_key NULL) belong to agents or
+ * manual paths and must not block the deterministic clock.
+ */
+export async function countUnsettledDueSchedules(
+  executor: DbExecutor,
+  input: { worldId: string; dueTick: number },
+): Promise<number> {
+  const dueTick = worldTickToDb(WorldTickSchema.parse(input.dueTick));
+  const [row] = await executor
+    .select({ unsettled: count() })
+    .from(worldSimulationSchedules)
+    .where(
+      and(
+        eq(worldSimulationSchedules.worldId, input.worldId),
+        lte(worldSimulationSchedules.dueTick, dueTick),
+        inArray(worldSimulationSchedules.status, ['pending', 'claimed']),
+        isNotNull(worldSimulationSchedules.handlerKey),
+      ),
+    );
+  return Number(row?.unsettled ?? 0);
 }
 
 export async function completeSchedule(

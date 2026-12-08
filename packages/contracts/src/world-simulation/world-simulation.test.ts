@@ -368,7 +368,7 @@ describe('world simulation subjects', () => {
     expect(
       WORLD_SIMULATION_MESSAGE_DEFINITIONS['world.simulation.wake'],
     ).toEqual({ version: 1, subject: WORLD_SIMULATION_WAKE_SUBJECT });
-    expect(WORLD_APPLIED_FACT_REF_KINDS).toHaveLength(11);
+    expect(WORLD_APPLIED_FACT_REF_KINDS).toHaveLength(12);
     expect(
       WorldAppliedFactRefV1Schema.parse({
         kind: 'stock.grown',
@@ -737,6 +737,15 @@ describe('compact applied fact publication', () => {
         factRefs: [{ kind: 'npc.moved', ref: 'bad ref' }],
       }),
     ).toThrow();
+  });
+
+  it('publishes a stock.settled compact reference by stock key', () => {
+    const ref = 'area/TN_YUE_01/baishui-ferry#herb.baijie-root';
+    const message = parseWorldAppliedFactPublished({
+      ...appliedFactPublication,
+      factRefs: [{ kind: 'stock.settled', ref }],
+    });
+    expect(message.factRefs).toEqual([{ kind: 'stock.settled', ref }]);
   });
 
   it('truncates references at the cap while keeping the total count', () => {

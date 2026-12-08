@@ -4,6 +4,7 @@ import {
   WORLD_FACT_KINDS,
   WorldFactV1Schema,
   WorldNpcMovedFactSchema,
+  WorldStockSettledFactSchema,
   type WorldFactV1,
 } from './facts.js';
 
@@ -114,6 +115,12 @@ const validFacts: WorldFactV1[] = [
     scheduleId: 'schedule.cache.changqi.decay',
     dueTick: 5,
   },
+  {
+    kind: 'stock.settled',
+    stock: { location: ferry, resourceId: 'herb.baijie-root' },
+    fromTick: 90,
+    toTick: 92,
+  },
 ];
 
 describe('world facts', () => {
@@ -130,6 +137,27 @@ describe('world facts', () => {
     );
     expect(parsed.find((fact) => fact.kind === 'npc.moved')).toEqual(movedFact);
     expect(WorldNpcMovedFactSchema.parse(movedFact)).toEqual(movedFact);
+  });
+
+  it('accepts a zero-movement settlement fact and rejects a backwards cursor', () => {
+    const settled = {
+      kind: 'stock.settled',
+      stock: { location: ferry, resourceId: 'herb.baijie-root' },
+      fromTick: 90,
+      toTick: 90,
+    } satisfies WorldFactV1;
+    expect(WorldStockSettledFactSchema.parse(settled)).toEqual(settled);
+    for (const invalid of [
+      { ...settled, toTick: 89 },
+      { ...settled, fromTick: -1 },
+      { ...settled, toTick: 1.5 },
+      { ...settled, amount: '1' },
+      { ...settled, extra: true },
+      { kind: 'stock.settled', stock: { location: ferry } },
+      { ...settled, kind: 'stock.grown' },
+    ]) {
+      expect(() => WorldFactV1Schema.parse(invalid)).toThrow();
+    }
   });
 
   it('rejects malformed movement, terminal and decay facts', () => {

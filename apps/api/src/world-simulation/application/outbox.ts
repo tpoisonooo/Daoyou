@@ -39,6 +39,7 @@ export function compactWorldFactRef(fact: WorldFactV1): WorldAppliedFactRefV1 {
   let ref: string;
   switch (fact.kind) {
     case 'stock.grown':
+    case 'stock.settled':
       ref = worldStockKey(fact.stock);
       break;
     case 'stock.transferred':

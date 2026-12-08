@@ -36,6 +36,7 @@ export const WORLD_MUTATION_OP_KINDS = [
   'assert.stockAtLeast',
   'assert.cacheAvailable',
   'stock.grow',
+  'stock.settle',
   'stock.transfer',
   'population.transition',
   'cache.create',
@@ -86,6 +87,18 @@ export const WorldStockGrowOperationSchema = z.strictObject({
   stock: WorldStockRefSchema,
   growthRuleId: WorldStableIdSchema,
   amount: WorldMutationAmountSchema,
+});
+
+/**
+ * Advances the settlement cursor of a full stock without changing its amount
+ * or writing a ledger leg. It exists so a stock held at capacity can settle
+ * each world day instead of stalling its cursor and later growing in a burst.
+ * Only the world may propose it.
+ */
+export const WorldStockSettleOperationSchema = z.strictObject({
+  op: z.literal('stock.settle'),
+  stock: WorldStockRefSchema,
+  expectedRevision: WorldRevisionSchema,
 });
 
 export const WorldStockTransferOperationSchema = z
@@ -240,6 +253,7 @@ export const WorldMutationOperationSchema = z.discriminatedUnion('op', [
   WorldAssertStockAtLeastOperationSchema,
   WorldAssertCacheAvailableOperationSchema,
   WorldStockGrowOperationSchema,
+  WorldStockSettleOperationSchema,
   WorldStockTransferOperationSchema,
   WorldPopulationTransitionOperationSchema,
   WorldCacheCreateOperationSchema,

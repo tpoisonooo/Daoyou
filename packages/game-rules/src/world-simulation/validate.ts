@@ -3,6 +3,7 @@ import {
   WorldPlayerActorRefSchema,
   worldActorKey,
   worldLocationKey,
+  worldStockKey,
   type WorldActorRef,
   type WorldAmount,
   type WorldLedgerAccountRef,
@@ -44,6 +45,7 @@ export const WORLD_SIMULATION_V1_ALLOWED_OPS = [
   'assert.stockAtLeast',
   'assert.cacheAvailable',
   'stock.grow',
+  'stock.settle',
   'stock.transfer',
   'population.transition',
   'cache.create',
@@ -78,6 +80,7 @@ export const WORLD_SIMULATION_BUDGETS_V1: WorldSimulationBudgetsV1 = {
     'assert.stockAtLeast': 16,
     'assert.cacheAvailable': 16,
     'stock.grow': 16,
+    'stock.settle': 16,
     'stock.transfer': 32,
     'population.transition': 8,
     'cache.create': 8,
@@ -244,6 +247,13 @@ function checkActorAuthority(
         'validation',
         'unauthorized_actor',
         'Only the world can grow natural stock',
+        context,
+      );
+    case 'stock.settle':
+      return createWorldSimulationRejection(
+        'validation',
+        'unauthorized_actor',
+        'Only the world can settle natural stock',
         context,
       );
     case 'stock.transfer':
@@ -575,6 +585,30 @@ function checkGrowth(
   return null;
 }
 
+/**
+ * A settlement only advances the cursor of a stock that is already at
+ * capacity; it never supplies a growth rule or an amount. The reducer enforces
+ * the capacity and freshness invariants.
+ */
+function checkSettle(
+  op: Extract<WorldMutationOperation, { op: 'stock.settle' }>,
+  opIndex: number,
+  catalogIndex: WorldSimulationCatalogIndex,
+): WorldSimulationRejection | null {
+  const stockCheck = checkStockRef(op.stock, op, opIndex, catalogIndex);
+  if (!('resource' in stockCheck)) return stockCheck;
+  const { resource } = stockCheck;
+  if (!resource.naturallyGrowing) {
+    return reject(
+      'resource_not_growth_capable',
+      `Resource ${resource.resourceId} does not grow naturally`,
+      op,
+      opIndex,
+    );
+  }
+  return null;
+}
+
 function checkCohort(
   op: Extract<WorldMutationOperation, { op: 'population.transition' }>,
   opIndex: number,
@@ -803,6 +837,8 @@ function checkStaticOperation(
     }
     case 'stock.grow':
       return checkGrowth(op, opIndex, catalogIndex);
+    case 'stock.settle':
+      return checkSettle(op, opIndex, catalogIndex);
     case 'stock.transfer':
       return checkTransfer(op, opIndex, catalogIndex);
     case 'population.transition':
@@ -854,6 +890,7 @@ function checkProgramBudgets(
   const decayedCacheIds = new Set<string>();
   const movedNpcKeys = new Set<string>();
   const terminalNpcKeys = new Set<string>();
+  const settledStockKeys = new Set<string>();
   const scheduleIds = new Set<string>();
   const doctrineIds = new Set<string>();
 
@@ -918,6 +955,18 @@ function checkProgramBudgets(
         );
       }
       decayedCacheIds.add(op.cacheId);
+    }
+    if (op.op === 'stock.settle') {
+      const stockKey = worldStockKey(op.stock);
+      if (settledStockKeys.has(stockKey)) {
+        return reject(
+          'duplicate_identifier',
+          `Stock ${stockKey} is settled more than once`,
+          op,
+          index,
+        );
+      }
+      settledStockKeys.add(stockKey);
     }
     if (op.op === 'npc.move') {
       const npcKey = worldActorKey(op.npc);

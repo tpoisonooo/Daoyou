@@ -82,19 +82,35 @@ export function checkWorldStoryProtection(input: {
         );
       }
       return null;
-    case 'stock.transfer':
+    case 'stock.transfer': {
       if (
-        (op.from.account.kind === 'location' &&
-          isSilentLocation(op.from.account.location, catalogIndex)) ||
-        (op.to.account.kind === 'location' &&
-          isSilentLocation(op.to.account.location, catalogIndex))
+        op.to.account.kind === 'location' &&
+        isSilentLocation(op.to.account.location, catalogIndex)
       ) {
         return createWorldSimulationRejection(
           'validation',
           'silent_location',
-          'Stock cannot move through a silent story location',
+          'Stock cannot move into a silent story location',
           context,
         );
+      }
+      if (
+        op.from.account.kind === 'location' &&
+        isSilentLocation(op.from.account.location, catalogIndex)
+      ) {
+        // A harvest is a world proposal that removes herbs from the silent
+        // ferry into a normal location; the story window protects the place,
+        // not the resource leaving it.
+        const worldHarvest =
+          proposer.kind === 'world' && op.reason === 'harvest';
+        if (!worldHarvest) {
+          return createWorldSimulationRejection(
+            'validation',
+            'silent_location',
+            'Stock cannot move out of a silent story location',
+            context,
+          );
+        }
       }
       if (
         op.from.account.kind === 'actor' &&
@@ -109,6 +125,7 @@ export function checkWorldStoryProtection(input: {
         );
       }
       return null;
+    }
     case 'population.transition':
       if (isSilentLocation(op.cohort.location, catalogIndex)) {
         return createWorldSimulationRejection(
@@ -120,14 +137,6 @@ export function checkWorldStoryProtection(input: {
       }
       return null;
     case 'npc.move':
-      if (isSilentLocation(op.toLocation, catalogIndex)) {
-        return createWorldSimulationRejection(
-          'validation',
-          'silent_location',
-          'An NPC cannot move into a silent story location',
-          context,
-        );
-      }
       if (isProtectedActor(op.npc, catalogIndex)) {
         const approved = approvedNpcLocationKeys(op.npc, catalogIndex);
         if (!approved?.has(worldLocationKey(op.toLocation))) {
@@ -138,6 +147,18 @@ export function checkWorldStoryProtection(input: {
             context,
           );
         }
+        // The approved story footprint owns these places, so a protected NPC
+        // may keep its route through a location that is silent to everyone
+        // else (e.g. Ahe's ferry delivery inside the whole-place guard).
+        return null;
+      }
+      if (isSilentLocation(op.toLocation, catalogIndex)) {
+        return createWorldSimulationRejection(
+          'validation',
+          'silent_location',
+          'An NPC cannot move into a silent story location',
+          context,
+        );
       }
       return null;
     case 'npc.terminal':
@@ -159,6 +180,7 @@ export function checkWorldStoryProtection(input: {
       }
       return null;
     case 'stock.grow':
+    case 'stock.settle':
     case 'cache.decay':
       return null;
     case 'assert.worldRevision':
