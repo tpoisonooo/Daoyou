@@ -12,6 +12,7 @@ import {
   WorldPlayerPlaceIdSchema,
   WorldPlayerPlaceViewV1Schema,
   WorldPlayerRelationViewV1Schema,
+  WorldPlayerStockViewV1Schema,
 } from '../public/world-simulation.js';
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
@@ -25,6 +26,11 @@ const FOOTHILL = {
 const FERRY = {
   placeId: 'baishui-ferry',
   displayName: '白水渡',
+} as const;
+
+const FOOTHILL_REF = {
+  placeId: 'foothill-pavilion',
+  displayName: '山脚接引亭',
 } as const;
 
 const transientRelation = {
@@ -49,8 +55,15 @@ const placeView = {
       capacity: '40',
       revision: 2,
       recoverThresholdPercent: 20,
+      growthMode: 'normal',
+      recoveringDays: 3,
+      dormantDays: 5,
     },
   ],
+  clock: {
+    tickIntervalMs: 1_800_000,
+    nextTickAt: '2026-12-08T10:30:00.000+08:00',
+  },
   populations: [],
   ahe: {
     version: 1,
@@ -67,7 +80,11 @@ const placeView = {
       cacheId: 'cache.changqi.foothill-slope',
       source: { actorId: 'changqi', displayName: '常青' },
       items: [
-        { itemId: 'story.herb.ningxi-root', displayName: '白节根', quantity: 3 },
+        {
+          itemId: 'story.herb.ningxi-root',
+          displayName: '白节根',
+          quantity: 3,
+        },
         {
           itemId: 'world.item.pharmacy-tally',
           displayName: '药铺收货木牌',
@@ -78,6 +95,7 @@ const placeView = {
       revision: 0,
       discoveredAt: '2026-12-07T08:00:00.000+08:00',
       claimedByCurrentPlayer: false,
+      decayDueWorldTick: 5,
     },
   ],
   facts: [
@@ -92,6 +110,7 @@ const placeView = {
       kind: 'own',
       source: 'discovery',
       text: '你在柳坡发现了常青留下的白节根。',
+      emphasis: 'change',
     },
   ],
   actions: [
@@ -129,6 +148,189 @@ describe('world player place contracts', () => {
 
   it('accepts a bounded public/own place view', () => {
     expect(WorldPlayerPlaceViewV1Schema.parse(placeView)).toEqual(placeView);
+  });
+
+  it('states a truthful growth mode, threshold and both durations', () => {
+    const stock = placeView.stocks[0];
+    expect(
+      WorldPlayerStockViewV1Schema.safeParse({
+        ...stock,
+        amount: '4',
+        growthMode: 'recovering',
+      }).success,
+    ).toBe(true);
+    expect(
+      WorldPlayerStockViewV1Schema.safeParse({
+        ...stock,
+        amount: '0',
+        growthMode: 'dormant',
+      }).success,
+    ).toBe(true);
+    expect(
+      WorldPlayerStockViewV1Schema.safeParse({
+        ...stock,
+        growthMode: 'recovering',
+      }).success,
+    ).toBe(false);
+    expect(
+      WorldPlayerStockViewV1Schema.safeParse({
+        ...stock,
+        amount: '0',
+        growthMode: 'normal',
+      }).success,
+    ).toBe(false);
+    const { recoverThresholdPercent: _threshold, ...withoutGrowth } = stock;
+    expect(
+      WorldPlayerStockViewV1Schema.safeParse({
+        ...withoutGrowth,
+        growthMode: undefined,
+        recoveringDays: undefined,
+        dormantDays: undefined,
+      }).success,
+    ).toBe(true);
+  });
+
+  it('accepts pinned and suppressed Ahe story views without leaking a route', () => {
+    const pinned = {
+      ...placeView,
+      ahe: {
+        ...placeView.ahe,
+        location: FOOTHILL_REF,
+        present: true,
+        story: {
+          storyId: 'mine-baishui',
+          beatId: 'ask',
+          mode: 'pinned',
+        },
+      },
+    };
+    expect(WorldPlayerPlaceViewV1Schema.safeParse(pinned).success).toBe(true);
+
+    const suppressed = {
+      ...placeView,
+      ahe: {
+        ...placeView.ahe,
+        story: {
+          storyId: 'mine-baishui-night',
+          beatId: 'warn',
+          mode: 'suppressed',
+        },
+      },
+    };
+    expect(WorldPlayerPlaceViewV1Schema.safeParse(suppressed).success).toBe(
+      true,
+    );
+    expect(
+      WorldPlayerPlaceViewV1Schema.safeParse({
+        ...suppressed,
+        ahe: { ...suppressed.ahe, present: true },
+      }).success,
+    ).toBe(false);
+    expect(
+      WorldPlayerPlaceViewV1Schema.safeParse({
+        ...suppressed,
+        ahe: {
+          ...suppressed.ahe,
+          route: { stepId: 'step.ahe.passenger-book', text: '在船头点名。' },
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      WorldPlayerPlaceViewV1Schema.safeParse({
+        ...pinned,
+        ahe: {
+          ...pinned.ahe,
+          route: { stepId: 'step.ahe.foothill-unload', text: '卸药。' },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('enables relation only for an unpinned present Ahe', () => {
+    const relation = {
+      version: 1,
+      key: 'relation',
+      label: '回想与阿禾的交情',
+      enabled: true,
+      expectedWorldRevision: 4,
+    } as const;
+    const absent = {
+      ...placeView,
+      actions: [...placeView.actions, relation],
+    };
+    expect(WorldPlayerPlaceViewV1Schema.safeParse(absent).success).toBe(false);
+    const present = {
+      ...placeView,
+      ahe: { ...placeView.ahe, location: FOOTHILL_REF, present: true },
+      actions: [...placeView.actions, relation],
+    };
+    expect(WorldPlayerPlaceViewV1Schema.safeParse(present).success).toBe(true);
+    expect(
+      WorldPlayerPlaceViewV1Schema.safeParse({
+        ...present,
+        ahe: {
+          ...present.ahe,
+          story: {
+            storyId: 'mine-baishui',
+            beatId: 'ask',
+            mode: 'pinned',
+          },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('binds cache deadline and status ticks to the cache status', () => {
+    const cache = placeView.caches[0];
+    expect(WorldPlayerCacheViewV1Schema.safeParse(cache).success).toBe(true);
+    expect(
+      WorldPlayerCacheViewV1Schema.safeParse({
+        ...cache,
+        statusChangedWorldTick: 4,
+      }).success,
+    ).toBe(false);
+    const claimed = {
+      ...cache,
+      status: 'claimed',
+      claimedByCurrentPlayer: false,
+      decayDueWorldTick: undefined,
+      statusChangedWorldTick: 4,
+    };
+    expect(WorldPlayerCacheViewV1Schema.safeParse(claimed).success).toBe(true);
+    expect(
+      WorldPlayerCacheViewV1Schema.safeParse({
+        ...claimed,
+        decayDueWorldTick: 5,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('allows at most one change lead fact', () => {
+    expect(
+      WorldPlayerPlaceViewV1Schema.safeParse({
+        ...placeView,
+        facts: [
+          placeView.facts[0],
+          { ...placeView.facts[1], text: '第一个变化' },
+          { ...placeView.facts[1], text: '第二个变化' },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it('exposes an optional clock and rejects a zero interval', () => {
+    expect(
+      WorldPlayerPlaceViewV1Schema.safeParse({
+        ...placeView,
+        clock: { tickIntervalMs: 1_800_000 },
+      }).success,
+    ).toBe(true);
+    expect(
+      WorldPlayerPlaceViewV1Schema.safeParse({
+        ...placeView,
+        clock: { tickIntervalMs: 0 },
+      }).success,
+    ).toBe(false);
   });
 
   it('shows an Ahe location outside the three open places', () => {
@@ -320,6 +522,30 @@ describe('world player request contracts', () => {
         version: 1,
         requestId: REQUEST_ID,
         expectedWorldRevision: 4,
+        placeId: 'foothill-pavilion',
+      }).success,
+    ).toBe(true);
+    expect(
+      WorldAheRelationRefreshRequestV1Schema.safeParse({
+        version: 1,
+        requestId: REQUEST_ID,
+        expectedWorldRevision: 4,
+      }).success,
+    ).toBe(false);
+    expect(
+      WorldAheRelationRefreshRequestV1Schema.safeParse({
+        version: 1,
+        requestId: REQUEST_ID,
+        expectedWorldRevision: 4,
+        placeId: 'pharmacy-counter',
+      }).success,
+    ).toBe(false);
+    expect(
+      WorldAheRelationRefreshRequestV1Schema.safeParse({
+        version: 1,
+        requestId: REQUEST_ID,
+        expectedWorldRevision: 4,
+        placeId: 'foothill-pavilion',
         expectedCacheRevision: 0,
       }).success,
     ).toBe(false);
