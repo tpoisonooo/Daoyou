@@ -44,9 +44,10 @@ import {
 import { getApplicationReceipt } from '@server/lib/repositories/world-simulation/transitionReceiptRepository.js';
 import {
   advanceWorldClock,
+  claimDueWorldClocks,
   getWorldClock,
   initializeWorldClockAnchor,
-  lockWorldClock,
+  listDueWorldClocks,
 } from '@server/lib/repositories/world-simulation/worldStateRepository.js';
 import { and, asc, eq, lt, notExists, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -387,6 +388,16 @@ export class WorldSimulationClockService {
       );
     }
     const passNow = input?.now ?? (await readDatabaseNow(this.db));
+    if (statusClock) {
+      const dueWorlds = await listDueWorldClocks(this.db, {
+        now: passNow,
+        tickIntervalMs: config.tickIntervalMs,
+        limit: 8,
+      });
+      if (!dueWorlds.some((world) => world.state.worldId === WORLD_ID)) {
+        return { ...baseResult(), skipped: 'not-due' };
+      }
+    }
     let started = false;
     try {
       const result = await withRedisLock(
@@ -905,11 +916,23 @@ export class WorldSimulationClockService {
     tickIntervalMs: number;
   }): Promise<{ ok: true; revision: number } | { ok: false; detail: string }> {
     return this.db.transaction(async (tx) => {
-      const clock = await lockWorldClock(tx, WORLD_ID);
+      const claimed = await claimDueWorldClocks(tx, {
+        now: input.passNow,
+        tickIntervalMs: input.tickIntervalMs,
+        limit: 8,
+      });
+      const clock = claimed.find((world) => world.state.worldId === WORLD_ID);
+      if (!clock) {
+        return {
+          ok: false as const,
+          detail:
+            'the world clock row is not claimable (not due or locked by another pass)',
+        };
+      }
       if (clock.state.tick !== input.expectedTick) {
         return {
           ok: false as const,
-          detail: `locked tick ${clock.state.tick} differs from expected ${input.expectedTick}`,
+          detail: `claimed tick ${clock.state.tick} differs from expected ${input.expectedTick}`,
         };
       }
       if (clock.clockSettledAt === null) {
