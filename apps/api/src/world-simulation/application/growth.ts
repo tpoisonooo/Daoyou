@@ -4,6 +4,7 @@ import {
 } from '@daoyou/game-content/world-simulation';
 import {
   WorldFactV1Schema,
+  formatWorldAmount,
   worldLocationKey,
   worldResourceLedgerAccountKey,
   worldStockKey,
@@ -14,11 +15,15 @@ import {
   type WorldResourceLedgerAccountRef,
   type WorldTick,
 } from '@daoyou/game-domain/world-simulation';
-import type {
-  WorldGrowthRuleV1,
-  WorldSimulationCatalogV1,
-  WorldSimulationRejectionCode,
-  WorldSimulationStateV1,
+import {
+  resolveWorldStockGrowthMode,
+  worldStockGrowthMode,
+  type WorldGrowthRuleV1,
+  type WorldSimulationCatalogV1,
+  type WorldSimulationRejectionCode,
+  type WorldSimulationStateV1,
+  type WorldStockGrowthMode,
+  type WorldStockGrowthModePolicyV1,
 } from '@daoyou/game-rules/world-simulation';
 import type { DbExecutor } from '@server/lib/drizzle/db.js';
 import { worldSimulationAppliedFacts } from '@server/lib/drizzle/schema.js';
@@ -57,7 +62,9 @@ interface WorkingStock {
 interface GrowthWindow {
   ruleId: string;
   rule: WorldGrowthRuleV1;
+  mode: WorldStockGrowthMode;
   days: number;
+  authority: bigint;
   total: bigint;
 }
 
@@ -86,6 +93,22 @@ function seasonRuleId(
     throw new Error(`Content growth profile has no ${season} season rule`);
   }
   return locationGrowthRuleId(rule.ruleId, location);
+}
+
+function registeredGrowthRule(
+  catalog: WorldSimulationCatalogV1,
+  stock: WorldLocationStockV1,
+  growthRuleId: string,
+): WorldGrowthRuleV1 | null {
+  return (
+    catalog.growthRules.find(
+      (candidate) =>
+        candidate.growthRuleId === growthRuleId &&
+        candidate.resourceId === stock.stock.resourceId &&
+        worldLocationKey(candidate.location) ===
+          worldLocationKey(stock.stock.location),
+    ) ?? null
+  );
 }
 
 function endpointDescription(endpoint: WorldResourceLedgerAccountRef): string {
@@ -305,14 +328,15 @@ function settlementDays(
 }
 
 /**
- * Enforces content daily growth authority and recovering/dormant refusal
+ * Enforces content daily growth authority and the recovering/dormant modifiers
  * against the ordered working stock state produced by earlier program
  * operations. A transfer that empties a stock before a grow therefore makes
  * that grow dormant, while a transfer that lifts a recovering stock to the
- * threshold before a grow makes it eligible. Aggregate growth per stock is
- * still bounded by whole unsettled days × the content daily rate, and a
- * durable stock.grown fact at `lastSettledTick` blocks a second same-tick
- * settlement.
+ * threshold before a grow makes it normal. Aggregate growth per stock is still
+ * bounded by whole unsettled days × the content daily rate, reduced by the
+ * recovering/dormant windows, and a durable stock.grown fact at
+ * `lastSettledTick` blocks a second same-tick settlement. Recovering and
+ * dormant stocks therefore settle again instead of being refused forever.
  */
 export function evaluateGrowthSettlement(input: {
   program: WorldMutationProgramV1;
@@ -322,6 +346,15 @@ export function evaluateGrowthSettlement(input: {
   settledGrowthTicksByStock: ReadonlyMap<string, ReadonlySet<number>>;
 }): GrowthSettlementCheck {
   const profile = WORLD_SIMULATION_SEED_PAYLOAD.growthProfile;
+  // V1 content fixes one world tick per world day, so profile durations are
+  // already whole settlement days.
+  const growthModePolicy: WorldStockGrowthModePolicyV1 = {
+    thresholdPercentOfCapacity: profile.recovering.thresholdPercentOfCapacity,
+    recoveringDurationDays: profile.recovering.durationTicks,
+    recoveringMultiplierNumerator: profile.recovering.multiplierNumerator,
+    recoveringMultiplierDenominator: profile.recovering.multiplierDenominator,
+    dormantDurationDays: profile.dormant.durationTicks,
+  };
   const working = new Map<string, WorkingStock>();
   for (const stock of input.state.stocks) {
     working.set(worldStockKey(stock.stock), {
@@ -395,47 +428,27 @@ export function evaluateGrowthSettlement(input: {
         );
       }
     } else {
-      const expectedRuleId = seasonRuleId(profile, stock.entry.stock.location);
-      const recoveringRuleId = locationGrowthRuleId(
-        profile.recovering.ruleId,
-        stock.entry.stock.location,
+      const location = stock.entry.stock.location;
+      const currentSeasonRuleId = seasonRuleId(profile, location);
+      const seasonRule = registeredGrowthRule(
+        input.catalog,
+        stock.entry,
+        currentSeasonRuleId,
       );
-      const dormantRuleId = locationGrowthRuleId(
-        profile.dormant.ruleId,
-        stock.entry.stock.location,
-      );
-      if (op.growthRuleId !== expectedRuleId) {
-        if (op.growthRuleId === recoveringRuleId) {
-          return fail(
-            'growth_rule_mismatch',
-            `Recovering growth is declared in the catalog but V1 refuses recovering-mode settlement for ${stockKey}`,
-            'stock.grow',
-            opIndex,
-          );
-        }
-        if (op.growthRuleId === dormantRuleId) {
-          return fail(
-            'growth_rule_mismatch',
-            `Dormant growth is declared in the catalog but V1 refuses dormant-mode settlement for ${stockKey}`,
-            'stock.grow',
-            opIndex,
-          );
-        }
+      if (!seasonRule) {
         return fail(
           'growth_rule_mismatch',
-          `Growth rule ${op.growthRuleId} is not the current ${WORLD_SIMULATION_SEED_PAYLOAD.metadata.startSeason} rule for ${stockKey}`,
+          `The current ${WORLD_SIMULATION_SEED_PAYLOAD.metadata.startSeason} growth rule is not registered for ${stockKey}`,
           'stock.grow',
           opIndex,
         );
       }
-      const rule = input.catalog.growthRules.find(
-        (candidate) =>
-          candidate.growthRuleId === op.growthRuleId &&
-          candidate.resourceId === stock.entry.stock.resourceId &&
-          worldLocationKey(candidate.location) ===
-            worldLocationKey(stock.entry.stock.location),
+      const declaredRule = registeredGrowthRule(
+        input.catalog,
+        stock.entry,
+        op.growthRuleId,
       );
-      if (!rule) {
+      if (!declaredRule) {
         return fail(
           'growth_rule_mismatch',
           `Growth rule ${op.growthRuleId} is not registered for ${stockKey}`,
@@ -443,10 +456,26 @@ export function evaluateGrowthSettlement(input: {
           opIndex,
         );
       }
-      if (rule.amountPerWorldDay === '0') {
+      const workingAmount = formatWorldAmount(stock.amount);
+      const mode = worldStockGrowthMode({
+        amount: workingAmount,
+        capacity: stock.entry.capacity,
+        thresholdPercentOfCapacity:
+          profile.recovering.thresholdPercentOfCapacity,
+      });
+      const modeRuleId =
+        mode === 'dormant'
+          ? locationGrowthRuleId(profile.dormant.ruleId, location)
+          : mode === 'recovering'
+            ? locationGrowthRuleId(profile.recovering.ruleId, location)
+            : currentSeasonRuleId;
+      if (
+        op.growthRuleId !== currentSeasonRuleId &&
+        op.growthRuleId !== modeRuleId
+      ) {
         return fail(
-          'growth_rule_empty',
-          `Growth rule ${op.growthRuleId} produces nothing`,
+          'growth_rule_mismatch',
+          `Growth rule ${op.growthRuleId} does not match the ${mode} mode of ${stockKey} at ${workingAmount}/${stock.entry.capacity}`,
           'stock.grow',
           opIndex,
         );
@@ -466,33 +495,22 @@ export function evaluateGrowthSettlement(input: {
           opIndex,
         );
       }
+      const resolution = resolveWorldStockGrowthMode({
+        amount: workingAmount,
+        capacity: stock.entry.capacity,
+        daysElapsed: days.days,
+        seasonalAmountPerWorldDay: seasonRule.amountPerWorldDay,
+        policy: growthModePolicy,
+      });
       window = {
         ruleId: op.growthRuleId,
-        rule,
+        rule: declaredRule,
+        mode,
         days: days.days,
+        authority: BigInt(resolution.authority),
         total: 0n,
       };
       windows.set(stockKey, window);
-    }
-
-    const threshold =
-      (stock.capacity * BigInt(profile.recovering.thresholdPercentOfCapacity)) /
-      100n;
-    if (stock.amount === 0n) {
-      return fail(
-        'growth_rule_mismatch',
-        `Stock ${stockKey} is in dormant mode (0/${stock.capacity}) at ordered op ${opIndex}; V1 refuses dormant recovery until mode history is replayable`,
-        'stock.grow',
-        opIndex,
-      );
-    }
-    if (stock.amount < threshold) {
-      return fail(
-        'growth_rule_mismatch',
-        `Stock ${stockKey} is in recovering mode (${stock.amount}/${stock.capacity} below ${threshold}/${stock.capacity}) at ordered op ${opIndex}; V1 refuses recovering settlement until mode history is replayable`,
-        'stock.grow',
-        opIndex,
-      );
     }
 
     const growAmount = BigInt(op.amount);
@@ -505,15 +523,12 @@ export function evaluateGrowthSettlement(input: {
       );
     }
     const nextTotal = window.total + growAmount;
-    const authority =
-      BigInt(window.days) * BigInt(window.rule.amountPerWorldDay);
-    if (nextTotal > authority) {
-      return fail(
-        'budget_exceeded',
-        `Aggregate growth ${nextTotal} for ${stockKey} exceeds ${window.days} world day(s) x ${window.rule.amountPerWorldDay} = ${authority}`,
-        'stock.grow',
-        opIndex,
-      );
+    if (nextTotal > window.authority) {
+      const message =
+        window.authority === 0n
+          ? `No growth is authorized for ${stockKey}: its ${window.mode} window covers ${window.days} world day(s) with a zero rate`
+          : `Aggregate growth ${nextTotal} for ${stockKey} exceeds the ${window.mode} authority ${window.authority} over ${window.days} world day(s)`;
+      return fail('budget_exceeded', message, 'stock.grow', opIndex);
     }
     if (stock.amount + growAmount > stock.capacity) {
       return fail(
