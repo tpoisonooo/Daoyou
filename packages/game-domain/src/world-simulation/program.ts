@@ -18,6 +18,7 @@ import {
   WorldRevisionSchema,
   WorldStableIdSchema,
   WorldTickSchema,
+  sameWorldLocation,
 } from './identity.js';
 import { WorldTransitionIntentSchema } from './intent.js';
 import { WorldPopulationCohortRefSchema } from './populations.js';
@@ -40,6 +41,7 @@ export const WORLD_MUTATION_OP_KINDS = [
   'cache.create',
   'cache.claim',
   'cache.decay',
+  'npc.move',
   'npc.terminal',
   'relation.upsert',
   'doctrine.revise',
@@ -176,6 +178,27 @@ export const WorldCacheDecayOperationSchema = z.strictObject({
   reason: z.enum(WORLD_CACHE_DECAY_REASONS),
 });
 
+/** Deterministic repositioning between distinct known locations. */
+export const WorldNpcMoveOperationSchema = z
+  .strictObject({
+    op: z.literal('npc.move'),
+    npc: WorldNpcActorRefSchema,
+    expectedRevision: WorldRevisionSchema,
+    fromLocation: WorldLocationRefSchema,
+    toLocation: WorldLocationRefSchema,
+    reason: WorldStableIdSchema,
+    evidenceRefs: z.array(WorldKnowledgeRefSchema).min(1).max(16),
+  })
+  .superRefine((move, ctx) => {
+    if (sameWorldLocation(move.fromLocation, move.toLocation)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'An NPC move requires distinct locations',
+        path: ['toLocation'],
+      });
+    }
+  });
+
 /** Deterministic death event. Only the world or the NPC itself may propose it. */
 export const WorldNpcTerminalOperationSchema = z.strictObject({
   op: z.literal('npc.terminal'),
@@ -222,6 +245,7 @@ export const WorldMutationOperationSchema = z.discriminatedUnion('op', [
   WorldCacheCreateOperationSchema,
   WorldCacheClaimOperationSchema,
   WorldCacheDecayOperationSchema,
+  WorldNpcMoveOperationSchema,
   WorldNpcTerminalOperationSchema,
   WorldRelationUpsertOperationSchema,
   WorldDoctrineReviseOperationSchema,

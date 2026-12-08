@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { WorldMutationProgramV1Schema } from './program.js';
+import * as publicWorldSimulation from '../public/world-simulation.js';
+import {
+  WORLD_MUTATION_OP_KINDS,
+  WorldMutationProgramV1Schema,
+  WorldNpcMoveOperationSchema,
+} from './program.js';
 
 const ferry = {
   kind: 'area',
@@ -91,6 +96,15 @@ const validOps = [
     reason: 'unclaimed-timeout',
   },
   {
+    op: 'npc.move',
+    npc: { kind: 'npc', id: 'ahe' },
+    expectedRevision: 2,
+    fromLocation: ferry,
+    toLocation: town,
+    reason: 'morning-ferry-route',
+    evidenceRefs: [{ source: 'content', refId: 'schedule.ahe.morning-ferry' }],
+  },
+  {
     op: 'npc.terminal',
     npc: { kind: 'npc', id: 'sim-npc.baishui' },
     expectedRevision: 1,
@@ -146,6 +160,9 @@ describe('world mutation program', () => {
     expect(parsed.version).toBe(1);
     expect(parsed.kind).toBe('world.mutation.program');
     expect(parsed.ops).toHaveLength(validOps.length);
+    expect(parsed.ops.map((op) => op.op).sort()).toEqual(
+      [...WORLD_MUTATION_OP_KINDS].sort(),
+    );
     expect(parsed.ops.map((op) => op.op)).toEqual([
       'assert.worldRevision',
       'assert.stockRevision',
@@ -157,6 +174,7 @@ describe('world mutation program', () => {
       'cache.create',
       'cache.claim',
       'cache.decay',
+      'npc.move',
       'npc.terminal',
       'relation.upsert',
       'doctrine.revise',
@@ -421,6 +439,87 @@ describe('world mutation program', () => {
         WorldMutationProgramV1Schema.parse(programWith([op])),
       ).toThrow();
     }
+  });
+
+  it('requires distinct locations and bounded movement evidence', () => {
+    const move = {
+      op: 'npc.move',
+      npc: { kind: 'npc', id: 'ahe' },
+      expectedRevision: 2,
+      fromLocation: ferry,
+      toLocation: town,
+      reason: 'morning-ferry-route',
+      evidenceRefs: [
+        { source: 'content', refId: 'schedule.ahe.morning-ferry' },
+      ],
+    };
+    expect(WorldNpcMoveOperationSchema.parse(move)).toEqual(move);
+    const nodeMove = {
+      ...move,
+      fromLocation: { kind: 'node', nodeId: 'node.baishui-ferry' },
+      toLocation: { kind: 'node', nodeId: 'node.foothill-pavilion' },
+    };
+    expect(WorldNpcMoveOperationSchema.parse(nodeMove)).toEqual(nodeMove);
+    for (const op of [
+      { ...move, toLocation: ferry },
+      {
+        ...move,
+        toLocation: {
+          kind: 'area',
+          placeId: ferry.placeId,
+          areaId: ferry.areaId,
+        },
+      },
+      { ...move, npc: { kind: 'faction', id: 'huangfeng' } },
+      { ...move, expectedRevision: -1 },
+      { ...move, expectedRevision: 1.5 },
+      {
+        ...move,
+        fromLocation: { kind: 'node', nodeId: 'node.baishui-ferry', x: 1 },
+      },
+      { ...move, fromLocation: { kind: 'map', placeId: 'baishui-ferry' } },
+      { ...move, reason: '' },
+      { ...move, reason: '   ' },
+      { ...move, reason: 'patrol route' },
+      { ...move, reason: 'x'.repeat(97) },
+      { ...move, evidenceRefs: [] },
+      {
+        ...move,
+        evidenceRefs: Array.from({ length: 17 }, (_, index) => ({
+          source: 'content',
+          refId: `schedule.ahe.${index}`,
+        })),
+      },
+      { ...move, evidenceRefs: [{ source: 'sql', refId: 'ref' }] },
+      { ...move, evidenceRefs: [{ source: 'content' }] },
+      { ...move, evidenceRefs: [{ source: 'content', refId: 'ref', x: 1 }] },
+      { ...move, extra: true },
+      { ...move, op: 'npc.teleport' },
+      { ...move, toLocation: undefined },
+      { ...move, reason: undefined },
+    ]) {
+      expect(() =>
+        WorldMutationProgramV1Schema.parse(programWith([op])),
+      ).toThrow();
+    }
+  });
+
+  it('exposes NPC movement schemas from the public entrypoint', () => {
+    expect(publicWorldSimulation.WorldNpcMoveOperationSchema).toBe(
+      WorldNpcMoveOperationSchema,
+    );
+    expect(
+      publicWorldSimulation.WorldNpcMovedFactSchema.safeParse({
+        kind: 'npc.moved',
+        npc: { kind: 'npc', id: 'ahe' },
+        fromLocation: ferry,
+        toLocation: town,
+        reason: 'morning-ferry-route',
+        evidenceRefs: [
+          { source: 'content', refId: 'schedule.ahe.morning-ferry' },
+        ],
+      }).success,
+    ).toBe(true);
   });
 
   it('rejects invalid schedule and assertion revisions', () => {
