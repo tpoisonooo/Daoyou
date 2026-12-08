@@ -1,6 +1,10 @@
-import type { WorldPlayerGrantedItemViewV1 } from '@daoyou/contracts/world-simulation';
+import type {
+  WorldPlayerCacheExteriorViewV1,
+  WorldPlayerGrantedItemViewV1,
+} from '@daoyou/contracts/world-simulation';
 import { FOUNDATION_LESSON_MATERIALS } from '@daoyou/game-content/alchemy';
 import {
+  BAISHUI_CACHE_IDS,
   BAISHUI_ITEM_IDS,
   WORLD_SIMULATION_SEED_PAYLOAD,
 } from '@daoyou/game-content/world-simulation';
@@ -26,6 +30,32 @@ const displayNames = new Map(
 
 export function worldItemDisplayName(itemId: string): string {
   return displayNames.get(itemId) ?? itemId;
+}
+
+/**
+ * Server-owned exterior copy for a cache the player has not opened. It stays
+ * separate from the seed payload so the world content hash is unchanged.
+ */
+const CACHE_EXTERIORS: Readonly<
+  Record<string, WorldPlayerCacheExteriorViewV1>
+> = {
+  [BAISHUI_CACHE_IDS.changqiFoothillSlope]: {
+    title: '湿透的药篓',
+    description:
+      '半倒在湿泥里的竹药篓，篓身浸得发涨，口边露出几茎草药的叶梢，旁边搁着一块药铺收货木牌。篓里究竟收着什么，要取回打开才知道。',
+  },
+};
+
+const UNKNOWN_CACHE_EXTERIOR: WorldPlayerCacheExteriorViewV1 = {
+  title: '遗落的包裹',
+  description:
+    '路边搁着一件被人落下的东西，外头看不出里头有什么，取回打开才知分晓。',
+};
+
+export function worldCacheExteriorOf(
+  cacheId: string,
+): WorldPlayerCacheExteriorViewV1 {
+  return CACHE_EXTERIORS[cacheId] ?? UNKNOWN_CACHE_EXTERIOR;
 }
 
 function materialGrant(quantity: number): ItemGrant {

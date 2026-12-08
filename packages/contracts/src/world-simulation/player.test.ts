@@ -78,19 +78,11 @@ const placeView = {
     {
       version: 1,
       cacheId: 'cache.changqi.foothill-slope',
-      source: { actorId: 'changqi', displayName: '常青' },
-      items: [
-        {
-          itemId: 'story.herb.ningxi-root',
-          displayName: '白节根',
-          quantity: 3,
-        },
-        {
-          itemId: 'world.item.pharmacy-tally',
-          displayName: '药铺收货木牌',
-          quantity: 1,
-        },
-      ],
+      exterior: {
+        title: '湿透的药篓',
+        description:
+          '半倒在湿泥里的竹药篓，篓身浸得发涨，口边露出几茎草药的叶梢，旁边搁着一块药铺收货木牌。',
+      },
       status: 'available',
       revision: 0,
       discoveredAt: '2026-12-07T08:00:00.000+08:00',
@@ -109,7 +101,7 @@ const placeView = {
       version: 1,
       kind: 'own',
       source: 'discovery',
-      text: '你在柳坡发现了常青留下的白节根。',
+      text: '你在柳坡发现了湿透的药篓，还没打开。',
       emphasis: 'change',
     },
   ],
@@ -401,6 +393,94 @@ describe('world player place contracts', () => {
       WorldPlayerCacheViewV1Schema.safeParse({
         ...cache,
         claimedByCurrentPlayer: true,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('reveals source and items only after the current player opens a cache', () => {
+    const unopened = placeView.caches[0];
+    expect(WorldPlayerCacheViewV1Schema.safeParse(unopened).success).toBe(true);
+    expect(
+      WorldPlayerCacheViewV1Schema.safeParse({
+        ...unopened,
+        source: { actorId: 'changqi', displayName: '常青' },
+      }).success,
+    ).toBe(false);
+    expect(
+      WorldPlayerCacheViewV1Schema.safeParse({
+        ...unopened,
+        items: [
+          {
+            itemId: 'story.herb.ningxi-root',
+            displayName: '白节根',
+            quantity: 3,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+
+    const opened = {
+      ...unopened,
+      source: { actorId: 'changqi', displayName: '常青' },
+      items: [
+        {
+          itemId: 'story.herb.ningxi-root',
+          displayName: '白节根',
+          quantity: 3,
+        },
+        {
+          itemId: 'world.item.pharmacy-tally',
+          displayName: '药铺收货木牌',
+          quantity: 1,
+        },
+      ],
+      status: 'claimed',
+      claimedByCurrentPlayer: true,
+      decayDueWorldTick: undefined,
+      statusChangedWorldTick: 4,
+    } as const;
+    expect(WorldPlayerCacheViewV1Schema.safeParse(opened).success).toBe(true);
+    const { source: _source, ...withoutSource } = opened;
+    expect(WorldPlayerCacheViewV1Schema.safeParse(withoutSource).success).toBe(
+      false,
+    );
+    const { items: _items, ...withoutItems } = opened;
+    expect(WorldPlayerCacheViewV1Schema.safeParse(withoutItems).success).toBe(
+      false,
+    );
+    expect(
+      WorldPlayerCacheViewV1Schema.safeParse({
+        ...opened,
+        claimedByCurrentPlayer: false,
+      }).success,
+    ).toBe(false);
+    expect(
+      WorldPlayerCacheViewV1Schema.safeParse({
+        ...unopened,
+        status: 'claimed',
+        claimedByCurrentPlayer: false,
+        decayDueWorldTick: undefined,
+        statusChangedWorldTick: 4,
+      }).success,
+    ).toBe(true);
+  });
+
+  it('requires a bounded exterior for every discovered cache', () => {
+    const cache = placeView.caches[0];
+    const { exterior: _exterior, ...withoutExterior } = cache;
+    expect(
+      WorldPlayerCacheViewV1Schema.safeParse(withoutExterior).success,
+    ).toBe(false);
+    expect(
+      WorldPlayerCacheViewV1Schema.safeParse({
+        ...cache,
+        exterior: { title: '', description: '看不清。' },
+      }).success,
+    ).toBe(false);
+    expect(
+      WorldPlayerCacheViewV1Schema.safeParse({
+        ...cache,
+        exterior: { title: '湿透的药篓', description: '雨'.repeat(301) },
       }).success,
     ).toBe(false);
   });

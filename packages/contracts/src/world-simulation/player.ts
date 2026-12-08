@@ -244,16 +244,31 @@ export type WorldPlayerCacheSourceViewV1 = z.infer<
   typeof WorldPlayerCacheSourceViewV1Schema
 >;
 
+/** What a player can see of a cache before opening it. */
+export const WorldPlayerCacheExteriorViewV1Schema = z.strictObject({
+  title: z.string().trim().min(1).max(64),
+  description: z.string().trim().min(1).max(300),
+});
+
+export type WorldPlayerCacheExteriorViewV1 = z.infer<
+  typeof WorldPlayerCacheExteriorViewV1Schema
+>;
+
 /**
  * A discovered cache. `claimedByCurrentPlayer` is the only claimant fact the
  * player may see; no other player identity or claim time is exposed.
+ *
+ * Until the current player opens the cache, only its exterior outline is
+ * visible. `source` and `items` are part of the opened result, so they appear
+ * exactly when the current player made the claim.
  */
 export const WorldPlayerCacheViewV1Schema = z
   .strictObject({
     version: z.literal(1),
     cacheId: WorldStableIdSchema,
-    source: WorldPlayerCacheSourceViewV1Schema,
-    items: z.array(WorldPlayerCacheItemViewV1Schema).min(1).max(32),
+    exterior: WorldPlayerCacheExteriorViewV1Schema,
+    source: WorldPlayerCacheSourceViewV1Schema.optional(),
+    items: z.array(WorldPlayerCacheItemViewV1Schema).min(1).max(32).optional(),
     status: z.enum(WORLD_CACHE_STATUS_VALUES),
     revision: WorldRevisionSchema,
     discoveredAt: z.iso.datetime({ offset: true }),
@@ -270,6 +285,37 @@ export const WorldPlayerCacheViewV1Schema = z
         message: 'Only a claimed cache can belong to the current player',
         path: ['claimedByCurrentPlayer'],
       });
+    }
+    if (cache.claimedByCurrentPlayer) {
+      if (cache.source === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'An opened cache states who left it',
+          path: ['source'],
+        });
+      }
+      if (cache.items === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'An opened cache lists what it held',
+          path: ['items'],
+        });
+      }
+    } else {
+      if (cache.source !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'An unopened cache does not reveal who left it',
+          path: ['source'],
+        });
+      }
+      if (cache.items !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'An unopened cache does not reveal its contents',
+          path: ['items'],
+        });
+      }
     }
     if (cache.decayDueWorldTick !== undefined && cache.status !== 'available') {
       ctx.addIssue({
