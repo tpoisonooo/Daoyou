@@ -736,6 +736,13 @@
       "when": 1796710265989,
       "tag": "0105_world_simulation_clock_v1",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1796712222745,
+      "tag": "0106_world_simulation_living_schedules",
+      "breakpoints": true
     }
   ]
 }

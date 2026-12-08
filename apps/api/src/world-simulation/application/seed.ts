@@ -96,6 +96,8 @@ async function insertSeedPlan(
       worldId: plan.world.worldId,
       scheduleId: schedule.scheduleId,
       dueTick: schedule.dueTick,
+      repeatEveryTicks: schedule.repeatEveryTicks,
+      handlerKey: schedule.handlerKey,
       actor: schedule.actor,
       intent: schedule.intent,
       sourceWorldRevision: 0,

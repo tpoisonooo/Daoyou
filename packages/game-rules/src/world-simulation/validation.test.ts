@@ -957,6 +957,98 @@ describe('static world mutation validation', () => {
     expect(voluntary.ok).toBe(true);
   });
 
+  it('keeps the silent-zone exception narrow for approved moves and world harvests', () => {
+    const silentCatalog = makeCatalog({
+      storyProtection: makeStoryProtection({ silentLocations: [ferry] }),
+      stewardedLocationsByActor: {
+        'npc:ahe': [foothill, ferry],
+        'faction:wanqiao': [foothill],
+        'faction:huangfeng': [ferry],
+        'aggregate:baishui-town-populace': [town],
+      },
+    });
+    const approvedSilentMove = validate({
+      actor: actors.ahe,
+      program: makeProgram([
+        npcMove({
+          npc: actors.ahe,
+          toLocation: ferry,
+          evidenceRefs: [evidence.storyBeatMineBaishui],
+        }),
+      ]),
+      catalog: silentCatalog,
+    });
+    expect(approvedSilentMove.ok).toBe(true);
+
+    const cases: Array<
+      [WorldActorRef, unknown, WorldSimulationRejectionCode, unknown?]
+    > = [
+      [
+        actors.ahe,
+        makeProgram([
+          npcMove({
+            npc: actors.ahe,
+            toLocation: ferry,
+            evidenceRefs: [evidence.storyBeatMineBaishui],
+          }),
+        ]),
+        'story_protected_actor',
+        makeCatalog({
+          storyProtection: makeStoryProtection({ silentLocations: [ferry] }),
+          stewardedLocationsByActor: { 'npc:ahe': [foothill] },
+        }),
+      ],
+      [
+        actors.world,
+        makeProgram([npcMove({ npc: actors.changqi, toLocation: ferry })]),
+        'silent_location',
+        silentCatalog,
+      ],
+      [
+        actors.world,
+        makeProgram([transfer(ferryHerb, townHerb, { reason: 'transport' })]),
+        'silent_location',
+        silentCatalog,
+      ],
+      [
+        actors.huangfeng,
+        makeProgram([transfer(ferryHerb, townHerb, { reason: 'harvest' })]),
+        'silent_location',
+        silentCatalog,
+      ],
+      [
+        actors.world,
+        makeProgram([transfer(townHerb, ferryHerb, { reason: 'harvest' })]),
+        'silent_location',
+        silentCatalog,
+      ],
+      [
+        actors.world,
+        makeProgram([populationTransition()]),
+        'silent_location',
+        makeCatalog({
+          storyProtection: makeStoryProtection({ silentLocations: [town] }),
+        }),
+      ],
+    ];
+    for (const [actor, program, code, catalog] of cases) {
+      expectRejection(validate({ actor, program, catalog }), code);
+    }
+
+    const worldHarvestOut = validate({
+      actor: actors.world,
+      program: makeProgram([transfer(ferryHerb, townHerb)]),
+      catalog: silentCatalog,
+    });
+    expect(worldHarvestOut.ok).toBe(true);
+    const worldHarvestToActor = validate({
+      actor: actors.world,
+      program: makeProgram([transfer(ferryHerb, wanqiaoHerb)]),
+      catalog: silentCatalog,
+    });
+    expect(worldHarvestToActor.ok).toBe(true);
+  });
+
   it('rejects evidence the actor cannot know and decisions used as evidence', () => {
     const unknownEvidence = [
       { source: 'observation', refId: 'obs.never-seen' },

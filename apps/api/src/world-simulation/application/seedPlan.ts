@@ -1,4 +1,5 @@
 import {
+  BAISHUI_SCHEDULE_HANDLERS,
   WORLD_SIMULATION_INITIAL_REVISION,
   WORLD_SIMULATION_SEED_HASH,
   WORLD_SIMULATION_SEED_HASH_INPUT,
@@ -35,6 +36,8 @@ import { sha256ContentHash } from './programHash.js';
 export interface PlannedWorldSchedule {
   scheduleId: string;
   dueTick: number;
+  repeatEveryTicks?: number;
+  handlerKey?: string;
   actor: WorldActorRef;
   intent: WorldTransitionIntent;
 }
@@ -132,10 +135,22 @@ function seededDoctrineRevision(seed: WorldNpcSeedV1): WorldDoctrineRevisionV1 {
   });
 }
 
+const scheduleHandlerKeys: ReadonlyMap<string, string> = new Map(
+  Object.entries(BAISHUI_SCHEDULE_HANDLERS).map(([scheduleId, handler]) => [
+    scheduleId,
+    handler.handlerKey,
+  ]),
+);
+
 function plannedSchedule(seed: WorldScheduleSeedV1): PlannedWorldSchedule {
+  const handlerKey = scheduleHandlerKeys.get(seed.scheduleId);
   return {
     scheduleId: seed.scheduleId,
     dueTick: seed.dueTick,
+    ...(seed.repeatEveryTicks === undefined
+      ? {}
+      : { repeatEveryTicks: seed.repeatEveryTicks }),
+    ...(handlerKey === undefined ? {} : { handlerKey }),
     actor: seed.actor,
     intent: seed.intent,
   };

@@ -1,4 +1,5 @@
 import {
+  BAISHUI_LIVING_ROUTINES,
   WORLD_SIMULATION_SEED_HASH,
   WORLD_SIMULATION_SEED_PAYLOAD,
   WORLD_SIMULATION_SEED_STATE,
@@ -252,6 +253,16 @@ function buildKnownEvidenceByActor(
       ...entry.evidence.sourceRefs,
     ]),
   ]);
+  addKnownEvidence(known, { kind: 'world', id: WORLD_SIMULATION_WORLD_ID }, [
+    ...BAISHUI_LIVING_ROUTINES.sourceRefs,
+    ...BAISHUI_LIVING_ROUTINES.routes.flatMap((route) => [
+      ...route.summary.sourceRefs,
+      ...route.steps.flatMap((step) => step.visibleEvidence.sourceRefs),
+    ]),
+    ...BAISHUI_LIVING_ROUTINES.standingFlows.flatMap(
+      (flow) => flow.note.sourceRefs,
+    ),
+  ]);
 
   const worldKey = `world:${WORLD_SIMULATION_WORLD_ID}`;
   const result: Record<string, WorldKnowledgeRef[]> = {};
@@ -348,14 +359,25 @@ function buildItemIds(): string[] {
   ]);
 }
 
+/**
+ * Runtime ledger sinks/sources shared by every world. They are catalog
+ * infrastructure rather than content assets, so they stay outside the seed
+ * payload and its hash.
+ */
+export const WORLD_RUNTIME_EXTERNAL_IDS = [
+  'asset.world.cache-storage',
+  'asset.world.player-bags',
+] as const;
+
 function buildExternalIds(): string[] {
-  return uniqueSorted(
-    WORLD_SIMULATION_SEED_PAYLOAD.factionSeeds.flatMap((seed) =>
+  return uniqueSorted([
+    ...WORLD_SIMULATION_SEED_PAYLOAD.factionSeeds.flatMap((seed) =>
       seed.doctrine.assets
         .filter((asset) => asset.ledger === 'external-account')
         .map((asset) => asset.assetId),
     ),
-  );
+    ...WORLD_RUNTIME_EXTERNAL_IDS,
+  ]);
 }
 
 function assertActorDrift(
@@ -499,6 +521,22 @@ function assertWorldSeedIdentity(world: WorldStateV1): void {
   }
 }
 
+/**
+ * A recurring seed schedule only moves forward by whole recurrence steps:
+ * completing an occurrence adds repeatEveryTicks to the same row. One-shot
+ * schedules never move, so their due tick stays exact.
+ */
+function seedScheduleDueTickMatches(
+  actualDueTick: number,
+  expectedDueTick: number,
+  repeatEveryTicks: number | undefined,
+): boolean {
+  if (actualDueTick === expectedDueTick) return true;
+  if (repeatEveryTicks === undefined) return false;
+  const delta = actualDueTick - expectedDueTick;
+  return delta > 0 && delta % repeatEveryTicks === 0;
+}
+
 function assertSeedStateDrift(
   state: WorldSimulationStateV1,
   plan: ReturnType<typeof buildBaishuiSeedPlan>,
@@ -550,7 +588,14 @@ function assertSeedStateDrift(
     const actual = schedulesById.get(expected.scheduleId);
     if (!actual) fail(`schedule ${expected.scheduleId} is missing`);
     if (
-      actual.dueTick !== expected.dueTick ||
+      !seedScheduleDueTickMatches(
+        actual.dueTick,
+        expected.dueTick,
+        expected.repeatEveryTicks,
+      ) ||
+      (actual.repeatEveryTicks ?? null) !==
+        (expected.repeatEveryTicks ?? null) ||
+      (actual.handlerKey ?? null) !== (expected.handlerKey ?? null) ||
       actual.createdRevision !== 0 ||
       worldActorKey(actual.actor) !== worldActorKey(expected.actor) ||
       canonicalizeWorldSimulationJson(actual.intent) !==
