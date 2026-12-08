@@ -1,6 +1,6 @@
 # 万界道友：生存理念驱动的世界模拟计划
 
-状态：P0 范围冻结与 P1 现状 survey 已完成；第一纵切已经维护者批准，P2 领域模型正在实施（SIM-DOMAIN-V1）。除明确标注的在途 mission 外，本文只规划后续工作，不表示相应运行时代码已经实施。
+状态：P0–P1 已完成，P2–P6 已按 Tower M4–M20 合并（验收边界见 §7.3）；P7/P8 未开始。本文保留产品原则和非目标；已合并范围、未实施边界和仍待决定项分别见 §5.1、§6、§10。未标注“已合并”或“已实现”的能力仍按后续工作处理，不得据本文宣称已经上线。
 
 ## 0. 本文目的
 
@@ -71,7 +71,7 @@
 
 ## 2. 当前仓库事实与改造边界
 
-以下是从当前代码确认的起点。P1 三个只读 survey（SIM-SURVEY-EVENTS、SIM-SURVEY-RESOURCES、SIM-SURVEY-WORLD）已合并；本节已按实测结论替换早期假设。
+以下是从当前代码确认的起点。P1 三个只读 survey（SIM-SURVEY-EVENTS、SIM-SURVEY-RESOURCES、SIM-SURVEY-WORLD）已合并；M4–M20 的世界模拟 mission 也已合并，其实施与验证边界见 §5.1 和 §7.3。本节保留仍然成立的现有系统事实，不重复列出已合并的新模块。
 
 - 当前领域事件是已发生事实：业务事务写入 PostgreSQL 通用事务消息表，再由 NATS 投递给投影消费者；不是待执行源码队列。入口见 `apps/api/src/lib/mq/domainEventWriter.ts`、`apps/api/src/lib/mq/domainEventConsumer.ts` 和 `docs/nats-domain-events.md`。NATS 为至少一次投递且不保证顺序；PostgreSQL 中的业务行、世界 revision 和消费回执才是权威。published outbox 约保留 7 天、领域 stream 约 14 天、消费回执约 30 天，均不能当作永久审计。
 - `SystemCommandExecutor` / `PlayerCommandExecutor` 已经提供事务、重试、锁、幂等和资源变更提交边界，见 `apps/api/src/player/application/state/CommandExecutors.ts`。玩家参与的扣减或发放必须走 `PlayerCommandExecutor.executeWithLock`，世界行与玩家行应复用同一个事务；`SystemCommandExecutor` 不提供角色行锁和玩家幂等，不能作为玩家动作入口。
@@ -127,6 +127,8 @@ PostgreSQL 世界快照/版本
   → NATS 至少一次投递已发生事实和投影/唤醒（不提供顺序权威）
   → 各主体只获得自己有资格知道的信息
 ```
+
+上述循环是目标形态。M14–M20 已实现其中的显式提案→裁决→执行、Agent 手动运行和玩家动作；按 tick/schedule 自动触发、周期 Agent 和自动 growth/decay 尚未接线。
 
 关键职责：
 
@@ -207,7 +209,9 @@ IR 是“代码即数据”，不是任意源码字符串。初版只提供有�
 - `insert` / `patch` / `remove`：只操作白名单世界对象；
 - `schedule`：在确定时间/tick 创建后续待裁决提案。
 
-第一纵切只启用药草、聚合人口和 NPC 遗藏所需操作；灵石、资源转换、通用 `invoke` 和复杂生态后置。IR 不支持：
+截至 M11/M14，实际合并的 V1 operation 为 `assert.worldRevision`、`assert.stockRevision`、`assert.stockAtLeast`、`assert.cacheAvailable`、`stock.grow`、`stock.transfer`、`population.transition`、`cache.create`、`cache.claim`、`cache.decay`、`npc.terminal`、`relation.upsert`、`doctrine.revise` 和 `schedule.create`；`insert`/`patch`/`remove`、通用 `invoke`、灵石转换和复杂生态均未实现。
+
+第一纵切只启用药草、聚合人口、NPC 终结/遗藏、关系/理念修订和 schedule 所需操作；灵石、资源转换、通用 `invoke` 和复杂生态后置。IR 不支持：
 
 - 任意表名和任意字段；
 - `eval`；
@@ -276,7 +280,7 @@ NATS 不保存世界权威顺序：AppliedFact 在事务提交后经通用 outbo
 
 第一纵切只启用以下三类：
 
-- 一种首切专用药草（建议新资源/物品定义，例如 `world.herb.baishui`，避免与宗门药田、炼丹材料和现有奖励重复计量）：地点可再生库存、容量、再生速度和可采摘性；
+- 一种首切专用药草：世界资源 ID 为 `herb.baijie-root`（白节根），物品身份复用既有炼丹材料 `story.herb.ningxi-root`；世界账只记录地点存量、容量、再生和可采摘性，现有材料奖励不并入世界账；
 - 聚合人口：`baishui-town-populace` 的出生、死亡、迁徙、承载力和 upkeep；
 - 地点遗藏：离散物品容器，记录来源、可见性、状态、revision 和唯一回收。
 
@@ -354,7 +358,7 @@ NATS 不保存世界权威顺序：AppliedFact 在事务提交后经通用 outbo
 
 阿禾是剧情保护角色：V1 不得被模拟杀死、永久搬离、替换身份或改写已上线主线依赖的事实。其稳定核心、公开身份、生存策略、知识边界、关系容量和终点/遗产由内容 brief 定义；策略和理念可以在可见证据下演化，但必须保留主线可用的身份与相遇地点。
 
-另设一名非剧情模拟 NPC，专门用于证明死亡、地点遗藏、第三方回收和确定性终点；该 NPC 不受主线保护，可以死亡并留下遗藏。
+另设一名非剧情模拟 NPC（内容简案命名为常青/changqi），专门用于证明死亡、地点遗藏、第三方回收和确定性终点；该 NPC 不受主线保护，可以死亡并留下遗藏。
 
 核心 NPC 状态分三层：
 
@@ -409,14 +413,14 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 
 - 区域：`TN_YUE_01` 白水水路，3 个稳定地点：`foothill-pavilion`、`baishui-ferry`、`baishui-town`；
 - 势力/主体：`wanqiao`、新的 `huangfeng` FactionSeed、聚合主体 `baishui-town-populace`；
-- 核心 NPC：剧情保护的阿禾；另设一名非剧情模拟 NPC 用于死亡/遗藏；
-- 账目：一种首切专用药草的地点库存、聚合人口、地点遗藏；不声称灵石守恒，现有经济保持原样；
+- 核心 NPC：剧情保护的阿禾；另设常青/changqi 作为可死亡的非剧情模拟 NPC，用于死亡/遗藏；
+- 账目：白节根（世界资源 `herb.baijie-root`）的地点库存、聚合人口、地点遗藏；不声称灵石守恒，现有经济保持原样；
 - 自然增长、采摘、势力/主体转移或抽取、upkeep、NPC 死亡遗落、第三方回收；
 - 一份自由高层提案，经 originalProgram、天道裁决（可生成 adjudicatedProgram）、PostgreSQL 事务、AppliedFact 和事实投影完整跑通；
-- 只读/内部管理入口观察世界，不立即替换普通玩家全部玩法；
+- 内部管理入口用于观察和受控验证；M19/M20 另在地图抽屉内开放三个地点的有限玩家动作，不替换普通玩家全部玩法；
 - 暂不启用玩家永久死亡、玩家自由 IR 提交和现有 faucet adapter。
 
-纵切退出条件：
+纵切退出条件（设计目标；当前达成与未达成项见 §5.1）：
 
 - 已纳入账本的药草/人口/遗藏账目始终平衡或可解释；
 - 地点过度采摘会影响后续存量和主体决策；
@@ -428,6 +432,24 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 - 核心 NPC 的一次策略修订能引用真实事件，并在全球事实和每玩家关系上保持一致；
 - 关闭 LLM 后，基础资源增长和既定计划仍可确定性推进；
 - 玩家能从公开信息中理解决策依据，而不是只看到“天道改数”。
+
+### 5.1 已合并实现与未实施边界（M14–M20）
+
+已合并（逐项交付和验证边界见 §7.3）：
+
+- 执行器与内部 API：Baishui seed、catalog/state 组装、SHA-256 canonical 程序 hash、静态预检、内部 world/system proposal 路径、持久化裁决、世界行锁与 `worldRevision` CAS、stale/重放/并发回执、纯 reducer 计划、精确 delta 持久化、账本/事实配对、回滚和可重试 PostgreSQL SQLSTATE；compact AppliedFact 经通用 outbox 发布，`DAOYOU_WORLD_SIMULATION` 和 `daoyou.world-simulation.applied-fact.v1` 在第一个生产者前绑定。内部 `/internal/world-simulation/*` 仅由 `InternalCronGuard` 保护，提供 seed/state/proposals/system-proposals/adjudicate/apply；没有 proposal/verdict/application 列表读取。
+- Agent：`wanqiao`、`huangfeng`、`ahe` 和天道的有界 actor view、证据/知识裁剪、叙事一致的 prompt、严格结构化输出；fake 模式可在无模型调用下完成提案→裁决→执行，native 模式使用 `AiService`、稳定 label 和 `isBackgroundLlmEnabled()` 门控。控制面 `/internal/world-simulation/agents/*` 只有手动 run/adjudicate/adjudicate-pending/views。
+- 玩家状态与物品：迁移 `0104` 增加永久玩家 world action receipt 和 per-player discovery；strict player actor 用于玩家关系/遗藏身份，不进入 content catalog actor。`world.item.pharmacy-tally`（`quest_item`）和 `world.item.gatherer-knife`（`tool`）已注册为固定物品，stackLimit 1、无伪造战斗数值；白节根复用 `story.herb.ningxi-root` 并映射 `material.v1`。
+- 玩家 API 与 UI：`api/world-simulation` 提供三个地点读取、仅 `foothill-pavilion` 的 bounded harvest、非静默地点 search、discovery 后的 cache claim、阿禾关系刷新；都使用 active cultivator、`StoryGate('map')`、UUID requestId 和 `PlayerCommandExecutor` 事务/锁，harvest/cache claim 另有永久 action replay/fingerprint。地图抽屉只在三个 Baishui 地点挂载 `WorldPlacePanel`，不新增路由、节点、底画或标记；剧情浏览模式为只读。
+- 常青遗藏由内部 terminal-demo 幂等引导生成，玩家随后可 search/claim。这是确定性演示，不是通用 NPC 死亡调度器。
+
+未实施（不得在后续文档或验收中宣称完成）：
+
+- 世界 tick/clock 常驻推进、tick 自动加一、due schedule 到期转 proposal、周期性 Agent/growth/decay 运行；当前 `schedule` 只是持久化内容，growth 结算必须由显式提案触发，世界 tick 没有自动前进路径。
+- 完整资源/经济 adapter（P7）和现有 faucet 改造；灵石仍不纳入世界守恒账。
+- 更广的势力/国家/NPC 激活、NPC 第三方回收/遗藏衰减的运行调度、玩家永久死亡/全背包掉落、玩家自由 IR 提交。
+- 核心 NPC 的理念修订虽有 `doctrine.revise` IR，但没有证据积累、危机触发或自动提案流程。
+- P8 的多世界/多实例、领土/商路/继承等长期演化。
 
 ## 6. 分阶段实施
 
@@ -460,7 +482,7 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 
 退出：survey 结论已合并，维护者已批准接口方向和第一纵切。
 
-### P2：Domain 与 Contracts（进行中）
+### P2：Domain 与 Contracts（已完成，M4/M7）
 
 交付：
 
@@ -474,7 +496,7 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 
 退出：类型、版本、subject、非法输入、bigint 字符串、original/adjudicated 分离和 discriminated union 测试通过；包边界检查通过。
 
-### P3：纯规则、数据库与 Seed 内容并行
+### P3：纯规则、数据库与 Seed 内容并行（已完成，M8/M9/M10；M13 补齐数据执行器）
 
 三条独立工作线：
 
@@ -490,7 +512,9 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 - Seed 汇总不超过世界初始资源，地图/剧情引用和剧情保护校验通过；
 - 不修改现有玩法行为。
 
-### P4：World Mutation Executor 与内部 API
+已合并边界：迁移 `0102` 建初版 16 张 `wanjiedaoyou_world_simulation_*` 表；M13 的 `0103` 补 world/system proposal、growth ledger reason 和精确 revision writers；M17 的 `0104` 另增玩家 receipt/discovery。详细交付见 §7.2。
+
+### P4：World Mutation Executor 与内部 API（已完成，M12/M13/M14）
 
 交付：
 
@@ -499,13 +523,15 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 - 执行器只读取已持久化 verdict，只执行 `adjudicatedProgram`，不退回原程序；
 - 世界行 `FOR UPDATE` + `worldRevision` CAS；玩家参与的动作复用 `PlayerCommandExecutor.executeWithLock`，世界行与玩家行同一事务；
 - 与现有 `ResourceEventCommitter`（仅玩家可见腿）、`DomainEventWriter` 和 Outbox 的接线；
-- 内部只读世界快照、提案、裁决和执行结果入口；
+- 内部只读世界快照入口；提案、裁决和执行回执的列表读取尚未实现；
 - 失败、stale、重复和回滚语义；
 - LLM/Agent 调用不进入数据库事务。
 
 退出：通过真实本地入口提交完整 proposal，分别验证原程序批准与天道改写两种路径，检查裁决 hash、事务提交值、后续读取、revision 边界、非法输入和 stale 重试。
 
-### P5：Agent 编排
+已合并边界：内部 API 只有 seed/state/proposals/system-proposals/adjudicate/apply，没有 proposal/verdict/application 列表读取；执行器、stale、重放、并发和回滚已用真实本地入口验证；未新增 V1 NATS consumer，也没有 tick/clock 或定时调度。
+
+### P5：Agent 编排（已完成，M15；仅内部手动触发）
 
 交付：
 
@@ -519,20 +545,24 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 
 退出：不运行未授权批量调用；以受控单次调用验证完整提案—裁决—执行链；检查提示词不泄露其他主体私有状态，并确认 LLM 不持有事务、不能生成任意源码。
 
-### P6：玩家可见纵切
+已合并边界：fake 模式在 `BACKGROUND_LLM_JOBS=off` 下完成受控提案→裁决→执行；native 适配器使用 `AiService`、稳定 label 和背景门控，但未运行付费/批量调用。没有按 tick/schedule 自动触发的 Agent 循环；`adjudicate-pending` 也是内部手动入口。
+
+### P6：玩家可见纵切（首个纵切已合并，M16–M20）
 
 交付：
 
 - 白水水路 3 个地点的有限资源状态；
 - 采摘、发现遗藏、回收等少量正式操作；
-- 阿禾的全球状态和玩家私人关系视图；非剧情模拟 NPC 的死亡/遗藏可见后果；
+- 阿禾的全球状态和玩家私人关系视图；常青 terminal-demo 的死亡/遗藏可见后果；
 - 决策前展示来源、费用、稀缺、风险和不可逆后果；
 - 只在地点抽屉内追加区块，不新增地图节点、底画、锚点、路由或地图标记；
 - 按现有地图/玩法 UI 规范接入，不全量铺开信息。
 
 退出：lint、build、真实本地浏览器流程和多人关系隔离检查通过；同一地点库存/遗藏跨玩家一致，阿禾关系按玩家隔离。
 
-### P7：逐步替换现有资源入口
+已合并边界：三个地点有玩家视图；采摘只开放 `foothill-pavilion`；search 在三地点均可用，但白水渡为剧情静默、白水镇当前没有可发现遗藏；遗藏 claim 必须先 discovery；阿禾关系按玩家隔离；常青遗藏由内部 terminal-demo 建立。未开放玩家死亡、自由 IR、NPC 第三方回收或经济 adapter。
+
+### P7：逐步替换现有资源入口（未开始）
 
 按系统逐项接入，不一次大改。顺序按 survey 调整：
 
@@ -553,7 +583,7 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 - 通过真实客户端请求验证；
 - 允许独立回滚，不影响其他系统。
 
-### P8：扩大世界与长期演化
+### P8：扩大世界与长期演化（未开始）
 
 - 激活更多宗门和政治主体；
 - 增加领土主张、迁徙、商路和争端；
@@ -563,7 +593,7 @@ NPC 终点不预写单一好/坏结局。除剧情保护期内的角色外，终
 
 ## 7. Tower 多代理执行规划
 
-P1 survey 已完成，以下 scope 已按 survey 结论收紧；正式派工以 Tower 实际 mission 为准，任何共享热文件不得并行。
+P1 survey 与 M4–M20 已完成/合并，P7–P8 未开始；以下按已合并与未开始分组记录。正式派工仍以 Tower 实际 mission 为准，任何共享热文件不得并行。
 
 ### 7.1 P1 Survey（已完成）
 
@@ -575,32 +605,40 @@ P1 survey 已完成，以下 scope 已按 survey 结论收紧；正式派工以 
 
 三份 survey 均只读、未修改产品代码；详细证据保留在 Tower mission notes 和 completion reports。
 
-### 7.2 基础构建阶段
+### 7.2 基础构建与合同（已完成，M4–M13）
 
-| Mission | 类型 | 建议 scope | 依赖 |
+| Mission | 类型 | 状态 | 已合并交付 / 边界 |
 | --- | --- | --- | --- |
-| `SIM-DOMAIN-V1` | build | `packages/game-domain/src/world-simulation/**`, `packages/game-domain/src/public/world-simulation.ts`, `packages/game-domain/package.json` | 无（进行中） |
-| `SIM-CONTRACTS-V1` | build | `packages/contracts/src/world-simulation/**`, `packages/contracts/src/public/world-simulation.ts`, `packages/contracts/package.json`, 纯合同测试 | `SIM-DOMAIN-V1` |
-| `SIM-RULES-V1` | build | `packages/game-rules/src/world-simulation/**`, `packages/game-rules/src/public/world-simulation.ts`, `packages/game-rules/package.json`, 纯规则测试 | `SIM-DOMAIN-V1` |
-| `SIM-DATA-V1` | build | `apps/api/src/lib/drizzle/schema.ts`, `apps/api/src/world-simulation/infrastructure/persistence/**`, `drizzle/0102_*`（下一个迁移） | `SIM-DOMAIN-V1`；独占 schema.ts 与 drizzle |
-| `SIM-CONTENT-V1` | build | `packages/game-content/src/world-simulation/**`, `packages/game-content/src/public/world-simulation.ts`, `packages/game-content/src/public/authoring/world-simulation.ts`, `packages/game-content/package.json`, Seed/内容校验测试 | `SIM-DOMAIN-V1`；可与 rules/data 并行 |
+| `SIM-DOMAIN-V1`（M4） | build | 已合并 | 世界 actor/stock/cache/population/proposal/verdict/application 模型、`WorldMutationProgramV1`、canonical hash 输入；纯包测试 |
+| `SIM-PLAN-UPDATE`（M5） | artifact | 已合并 | 把 P1 survey 结论和首切批准范围写回本文件；未改产品代码 |
+| `SIM-BAISHUI-BRIEF`（M6） | artifact | 已合并 | `docs/world-simulation-baishui-slice.md` 内容简案；未改产品代码 |
+| `SIM-CONTRACTS-V1`（M7） | build | 已合并 | 版本化 proposal/verdict/application/read/publication 合同、subject/bounds、`@daoyou/contracts/world-simulation`；纯合同测试 |
+| `SIM-RULES-V1`（M8） | build | 已合并 | 静态 IR 权限/预算/账号校验、增长/转移/人口/遗藏/剧情保护/理念证据纯规则与 reducer |
+| `SIM-DATA-V1`（M9） | build | 已合并 | 初版 16 张世界表、迁移 `0102`、永久 ledger/唯一约束、锁与仓储；audit 不随角色级联 |
+| `SIM-CONTENT-V1`（M10） | build | 已合并 | 白水 seed、三主体、阿禾/常青、白节根、遗藏与固定物品种子；内容校验 |
+| `SIM-TERMINAL-IR-V1`（M11） | build | 已合并 | `npc.terminal`/`cache.decay` 及事实、reducer、剧情保护；1 tick = 1 世界日常量 |
+| `SIM-EXECUTOR-SEAMS-V1`（M12） | survey | 已合并 | 只读 blueprint：seed 映射、锁/读取/reducer/写入顺序、outbox/stream 和 blocker；未改产品代码 |
+| `SIM-DATA-EXECUTOR-V1`（M13） | build | 已合并 | 迁移 `0103`、有序 state readers、精确 revision writers、world/system proposal、growth ledger reason |
 
-`SIM-CONTRACTS-V1`、`SIM-RULES-V1`、`SIM-DATA-V1` 和 `SIM-CONTENT-V1` 在 domain 接口稳定后可并行，但 `SIM-DATA-V1` 必须独占 `schema.ts` 和迁移 journal。任何共享 package export 文件冲突由 Tower scope/deps 提前消除，而不是 merge 后临时争抢。
+以上 mission 已按依赖顺序合并，共享文件冲突在派工时消除。后续新增工作仍须遵守 `schema.ts`/`drizzle`、`app.module.ts` 和共享 messaging 核心不并行的约束。
 
-### 7.3 运行阶段
+### 7.3 运行与玩家纵切（已完成，M14–M20）
 
-| Mission | 类型 | 建议 scope | 依赖 |
+| Mission | 类型 | 状态 | 已合并交付与验证边界 |
 | --- | --- | --- | --- |
-| `SIM-EXECUTOR-V1` | build | `apps/api/src/world-simulation/application/**`, `apps/api/src/world-simulation/messaging/**`, `apps/api/src/world-simulation/infrastructure/runtime/**`, `apps/api/src/world-simulation/world-simulation.module.ts` providers | contracts + rules + data + content |
-| `SIM-INTERNAL-API-V1` | build | `apps/api/src/world-simulation/api/**`, `apps/api/src/world-simulation/world-simulation-api.module.ts`, `apps/api/src/app.module.ts` 唯一接线点 | executor |
-| `SIM-AGENTS-V1` | build | `apps/api/src/world-simulation/agents/**`, `apps/api/src/prompts/world-*.md` | executor + content |
-| `SIM-WEB-SLICE-V1` | build | `apps/web/src/components/feature/world-simulation/**`, 可选 `apps/web/src/lib/world-simulation.ts`, 最小改动 `AtlasArea.tsx` 和 `MapLocationDrawer.tsx` | contracts + internal API |
+| `SIM-EXECUTOR-RUNTIME-V1`（M14） | build | 已合并 | 幂等 35 行 Baishui seed（1 world / 6 locations / 2 resources / 5 actors / 2 NPC states / 2 doctrines / 3 stocks / 1 cohort / 13 schedules）、catalog/state 组装、SHA-256 hash、静态预检、内部 world/system proposal、持久化裁决执行器（世界行锁、CAS、stale/replay、回滚）、compact AppliedFact、`DAOYOU_WORLD_SIMULATION` stream 绑定；验证：API tsc/oxlint/nest build 与真实本地入口（seed 重放、批准/stale/并发、回滚、state/ledger/fact/outbox、stream），无 V1 consumer、无 LLM 调用 |
+| `SIM-AGENTS-FAKE-V1`（M15） | build | 已合并 | 有界 actor view、知识裁剪、prompt、fake/native Agent、内部 run/adjudicate/adjudicate-pending/views；验证：`BACKGROUND_LLM_JOBS=off` 下 fake 提案→裁决→M14 apply；native 按门控与结构化 schema 接入，未运行付费调用 |
+| `SIM-PLAYER-SLICE-SURVEY-V1`（M16） | survey | 已合并 | 只读 survey：AtlasArea/MapLocationDrawer、M14 读模型、inventory/grant、玩家动作/合同/UI blueprint；未改产品代码 |
+| `SIM-PLAYER-STATE-DATA-V1`（M17） | build | 已合并 | strict player actor、迁移 `0104`（player_actions/discoveries）、幂等 action replay/fingerprint、player-scoped cache/relation/action 视图；验证：throwaway DB 全链 `0104` 两次、仓储/SQL probes、focused 69 tests、API/root lint+typecheck、turbo build 8/8；full vitest 仅一个无关 invasion-balance 30s timeout |
+| `SIM-BAISHUI-ITEMS-V1`（M18） | build | 已合并 | 固定物品 `world.item.pharmacy-tally`（`quest_item`）/`world.item.gatherer-knife`（`tool`），stackLimit 1；inventory kind、inventory query、auction union 和 generic storyItemAdapter 同步；seed hash 更新；验证：focused vitest 94（含 baishui 50）、package typecheck/build、`InventoryItemSchema`/`ItemGrantSchema`/`addItems` 直接探针 |
+| `SIM-PLAYER-API-V1`（M19） | build | 已合并 | 玩家合同与 `@Access('active')` + `StoryGate('map')` API：三地点读取、foothill harvest、search、cache claim、Ahe relation；内部 terminal-demo；`PlayerCommandExecutor` 锁序、overflow=false、harvest/claim 永久 receipt；验证：真实认证本地端点（`BACKGROUND_LLM_JOBS=off`）覆盖成功/重放/stale/非法/full-bag/silent/two-player 隔离，检查 DB 提交值与清理 |
+| `SIM-PLAYER-WEB-V1`（M20） | build | 已合并 | `WorldPlacePanel` + `MapLocationDrawer` worldPanel slot，仅三个 Baishui 地点；resource hook/invalidation、story-only readOnly、无路由/节点/标记；验证：web lint/typecheck/build 与真实桌面/360px 浏览器（焦点/Esc/触控/键盘/无溢出、动作反馈和背包刷新、双玩家一致性/隔离） |
 
-Agents 与内部 API 可在 executor 接口稳定后并行；Web 必须等待实际 API 合同，不能按想象构造 payload。不要并行化 `schema.ts`/`drizzle`、`app.module.ts` 或共享 messaging 核心；新 subject 必须在第一个生产者提交前完成 stream 绑定。
+上述验证是合并时的实际边界；未列出的场景不视为已验证。特别地，M15 未运行 native 付费调用，M14–M20 均未验证自动 tick/clock、due schedule 或 NPC 第三方回收。
 
-### 7.4 现有玩法适配阶段
+### 7.4 现有玩法适配阶段（未开始）
 
-每个 adapter 单独 mission，避免一个 worker 横扫 API。顺序按 survey 调整：
+现状：首切 executor 与玩家入口已合并，但以下 adapter 均未派工。每个 adapter 单独 mission，避免一个 worker 横扫 API。顺序按 survey 调整：
 
 - `SIM-ADAPT-HUNT`
 - `SIM-ADAPT-DUNGEON`
@@ -609,7 +647,7 @@ Agents 与内部 API 可在 executor 接口稳定后并行；Web 必须等待实
 - `SIM-ADAPT-GARDEN`
 - `SIM-ADAPT-DEATH`
 
-依赖：纵切 executor 已合并并验收。每次只启动一个或 scope 完全不相交的 adapter；共享 inventory/reward helper 的修改必须先单独合并。讨伐和秘境优先，因为节点绑定且已有冻结/CAS 结算；历练没有地点，先确定休息/采集地点策略；坊市需要先把按账号限购改成真实库存。
+依赖与顺序：纵切 executor 已合并，但 P7 尚未启动；每次只启动一个或 scope 完全不相交的 adapter，共享 inventory/reward helper 的修改必须先单独合并。讨伐和秘境优先，因为节点绑定且已有冻结/CAS 结算；历练没有地点，先确定休息/采集地点策略；坊市需要先把按账号限购改成真实库存。
 
 ### 7.5 Review 规则
 
@@ -674,7 +712,7 @@ pnpm run build
 ## 9. 发布与回滚策略
 
 - 所有新表和字段先 additive，不直接删除旧权威；
-- 纵切先通过内部/管理入口开放；
+- 纵切先通过内部/管理入口验收；M19/M20 只在地图抽屉内开放三个 Baishui 地点，不新增路由、节点或标记；
 - 现有玩法 adapter 逐个切换，历史冻结奖励不重新计算；
 - 每次切换保留明确数据来源和回滚路径；
 - 不在未审查目标数据库迁移历史时删除旧表；
@@ -695,23 +733,27 @@ pnpm run build
 7. 世界记录：提案、裁决、执行回执、账本和遗藏永久保存；`ResourceEventCommitter`、`resource_events` 和 `transactional_messages` 不能作为世界账本。
 8. 玩家边界：V1 不启用玩家永久死亡；玩家参与的采药/回收必须走 `PlayerCommandExecutor.executeWithLock`，世界行与玩家行同一事务。
 9. 内容 brief：白水水路地点、势力、阿禾与模拟 NPC 的详细设定由 `SIM-BAISHUI-BRIEF` 的 `docs/world-simulation-baishui-slice.md` 交付，作为 Seed 内容来源。
+10. 世界时间：V1 固定 1 tick = 1 世界日（`WORLD_SIMULATION_TICKS_PER_DAY = 1`）；世界 tick 只随显式提案/执行路径读取，当前没有常驻 clock 自动推进，玩家动作只推进 `worldRevision`、不推进 tick。
+11. 玩家可见 V1：三地点读取、仅 `foothill-pavilion` 采摘、非静默地点搜寻、遗藏认领、阿禾关系刷新；不开放玩家自由 IR 或玩家永久死亡。
+12. 遗藏固定物品：`world.item.pharmacy-tally`（`quest_item`）与 `world.item.gatherer-knife`（`tool`），stackLimit 1、无实例数据；白节根复用 `story.herb.ningxi-root` 并映射 `material.v1`。
 
 ### 10.2 仍待决定
 
-1. 世界时间尺度：一游戏年对应多少现实时间、基础 tick 长度、惰性结算的推进频率。V1 可以先用惰性结算和测试值，避免依赖固定 tick，但长期数值必须在 P4/P6 前确定。
+1. 世界时间尺度：1 tick = 1 世界日已固定，但一游戏年对应多少现实时间、自动 tick/clock 推进频率、due schedule 如何转为提案仍未确定；V1 当前只靠显式动作/提案推进。
 2. 首批数值：药草初始存量/容量/再生、白水镇人口、upkeep、遗藏内容和衰减参数；由内容 brief 提议，维护者批准。
-3. 玩家可见范围：V1 是否就开放采摘/回收，还是先只做内部只读观察；推荐玩家作为观察者、采集者和关系参与者，不开放自由 IR 提案。
+3. 玩家动作扩展：V1 已开放三地点读取、foothill 采摘、搜寻/认领和关系刷新；是否把采摘或更多正式操作扩展到白水渡、白水镇，以及何时开放自由 IR，仍待后续评审。
 4. 玩家永久死亡：死亡时哪些物品魂缚、继承、遗落或销毁，何时引入。
 5. 灵石口径：世界账本是否使用 external/opening bucket，以及现有 faucet 的 adapter 顺序和校准。
 6. 多世界/多实例：是否在第一阶段进入模型；推荐保留 `worldId` 但只运行一个世界。
-7. NPC 遗藏衰减：是否在 V1 启用；若启用必须走显式账本 burn/transfer，不能无记录删除。
+7. NPC 遗藏衰减：IR 已有 `cache.decay`，但内容 schedule 到期尚无运行时执行；是否在 V1 启用自动衰减仍待决定，若启用必须走显式账本 burn/transfer。
 8. 阿禾的终点与遗产：内容 brief 给出候选，需与已上线主线和后续章节一起审阅。
+9. Agent 调度：due schedule 到期如何生成裁决提案、周期性势力/NPC Agent、NPC 第三方回收与遗藏衰减是否进入运行时，以及由 cron、内部触发还是事件驱动；当前均未实现。
 
 ### 10.3 工程默认
 
 - V1 使用一个全局世界行 + `worldId` 串行化，后续再评估按地点分片。
 - 不执行原程序的任意子集；若天道只想接受部分，必须生成完整的 `adjudicatedProgram`。
-- 不新增独立 NATS World Command Stream；PostgreSQL 轮询/队列加唤醒即可，后续再评估延迟优化。
+- 不新增独立 NATS World Command Stream；V1 由显式内部/玩家动作驱动，后续再评估 PostgreSQL 轮询/唤醒或延迟优化。
 - canonical JSON 和 programHash 算法由 domain/contracts 版本化定义；JSON 中 bigint 使用字符串。
 - 通用 outbox 的毒行隔离和 stream 绑定属于 executor/运维边界，不能靠删除永久事实解决。
 
@@ -730,4 +772,4 @@ pnpm run build
 - 哪些现有玩法必须保持原样，直到纵切证明有效；
 - 哪些待决策项需要现在拍板，哪些可以留给实现阶段。
 
-当前 P1 已完成，P2 领域模型与白水水路内容 brief 正在并行；其余 build workers 在接口和依赖满足后再启动。
+当前 P0–P1 已完成，P2–P6 已按 Tower M4–M20 合并（验证边界见 §7.3），P7/P8 未开始；M21 已把本文状态与合并实现同步。最高优先级是确认 §10.2 的自动 tick/clock、Agent 调度、玩家死亡和灵石/adapter 口径，再派发 P7/P8。
