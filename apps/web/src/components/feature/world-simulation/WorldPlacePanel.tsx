@@ -7,6 +7,7 @@ import type {
   WorldPlayerCacheViewV1,
   WorldPlayerPlaceId,
   WorldPlayerPlaceViewV1,
+  WorldPlayerRelationViewV1,
   WorldPlayerStockViewV1,
 } from '@daoyou/contracts/world-simulation';
 import { useState } from 'react';
@@ -139,7 +140,7 @@ function CacheSection({
             className="mt-2 min-h-11 w-full whitespace-normal"
             variant="primary"
             pending={pendingAction === `claim:${cache.cacheId}`}
-            disabled={!claim.enabled}
+            disabled={Boolean(pendingAction) || !claim.enabled}
             onClick={onClaim}
           >
             {claim.label}
@@ -200,6 +201,7 @@ function HarvestSection({
 
   const remaining = Math.min(amount, amountAvailable);
   const after = afterHarvest(stock.amount, remaining);
+  const anyPending = Boolean(pendingAction);
   const pending = pendingAction?.startsWith('harvest') === true;
 
   return (
@@ -213,8 +215,7 @@ function HarvestSection({
         </span>
       </div>
       <p className="text-ink-secondary mt-1 text-xs leading-5">
-        采后约剩 {numberText(after)} / {numberText(stock.capacity)}
-        {' · '}背包需有空位，不足时不会扣除存量
+        采后约剩 {numberText(after)} 份 · 背包需有空位，不足时不会扣除存量
       </p>
       {amountAvailable > 0 ? (
         <div
@@ -226,7 +227,7 @@ function HarvestSection({
             <InkChoiceButton
               key={value}
               selected={amount === value}
-              disabled={pending || !action.enabled}
+              disabled={anyPending || !action.enabled}
               onClick={() => setRequestedAmount(value)}
               className="min-h-11 min-w-11 text-center font-mono tabular-nums"
             >
@@ -239,7 +240,7 @@ function HarvestSection({
         className="mt-2 min-h-11 w-full whitespace-normal"
         variant={primary ? 'primary' : 'outline'}
         pending={pending}
-        disabled={!action.enabled || amountAvailable <= 0}
+        disabled={anyPending || !action.enabled || amountAvailable <= 0}
         onClick={() => onHarvest(Math.min(amount, amountAvailable))}
       >
         {action.label}
@@ -255,6 +256,33 @@ function HarvestSection({
         </p>
       ) : null}
     </section>
+  );
+}
+
+function RelationSummary({
+  relation,
+}: {
+  relation: WorldPlayerRelationViewV1;
+}) {
+  return (
+    <div className="mt-1.5 space-y-1">
+      <p className="text-ink text-sm">
+        熟悉 {numberText(relationPercent(relation.scores.familiarity))}
+        <span className="text-ink-secondary mx-1.5">·</span>
+        信任 {numberText(relationPercent(relation.scores.trust))}
+      </p>
+      {relation.scores.debt > 0 || relation.scores.fear > 0 ? (
+        <p className="text-ink-secondary text-xs leading-5">
+          {relation.scores.debt > 0
+            ? `亏欠 ${relationPercent(relation.scores.debt)}`
+            : null}
+          {relation.scores.debt > 0 && relation.scores.fear > 0 ? ' · ' : null}
+          {relation.scores.fear > 0
+            ? `畏惧 ${relationPercent(relation.scores.fear)}`
+            : null}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -293,26 +321,7 @@ function AheSection({
         ) : null}
       </div>
       {relation.persisted ? (
-        <div className="mt-1.5 space-y-1">
-          <p className="text-ink text-sm">
-            熟悉 {numberText(relationPercent(relation.scores.familiarity))}
-            <span className="text-ink-secondary mx-1.5">·</span>
-            信任 {numberText(relationPercent(relation.scores.trust))}
-          </p>
-          {relation.scores.debt > 0 || relation.scores.fear > 0 ? (
-            <p className="text-ink-secondary text-xs leading-5">
-              {relation.scores.debt > 0
-                ? `亏欠 ${relationPercent(relation.scores.debt)}`
-                : null}
-              {relation.scores.debt > 0 && relation.scores.fear > 0
-                ? ' · '
-                : null}
-              {relation.scores.fear > 0
-                ? `畏惧 ${relationPercent(relation.scores.fear)}`
-                : null}
-            </p>
-          ) : null}
-        </div>
+        <RelationSummary relation={relation} />
       ) : (
         <p className="text-ink-secondary mt-1 text-xs leading-5">
           尚未结下交情。
@@ -323,7 +332,7 @@ function AheSection({
           className="mt-2 min-h-11 whitespace-normal"
           variant="outline"
           pending={pendingAction === 'relation'}
-          disabled={!action.enabled}
+          disabled={Boolean(pendingAction) || !action.enabled}
           onClick={onRefresh}
         >
           {action.label}
@@ -342,11 +351,13 @@ function AheMemorySection({
   view,
   pendingAction,
   readOnly,
+  showLocation,
   onRefresh,
 }: {
   view: WorldPlayerPlaceViewV1;
   pendingAction?: string;
   readOnly: boolean;
+  showLocation: boolean;
   onRefresh(): void;
 }) {
   const ahe = view.ahe;
@@ -367,18 +378,23 @@ function AheMemorySection({
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h3 className="text-ink text-sm font-semibold">{ahe.displayName}</h3>
-        <span className="text-ink-secondary text-xs">
-          {statusLabel ??
-            (ahe.location.displayName
-              ? `在${ahe.location.displayName}`
-              : '在别处')}
-        </span>
+        {showLocation ? (
+          <span className="text-ink-secondary text-xs">
+            {statusLabel ??
+              (ahe.location.displayName
+                ? `在${ahe.location.displayName}`
+                : '在别处')}
+          </span>
+        ) : null}
       </div>
+      {ahe.relation.persisted ? (
+        <RelationSummary relation={ahe.relation} />
+      ) : null}
       <InkButton
         className="mt-2 min-h-11 whitespace-normal"
         variant="outline"
         pending={pendingAction === 'relation'}
-        disabled={!action.enabled}
+        disabled={Boolean(pendingAction) || !action.enabled}
         onClick={onRefresh}
       >
         {action.label}
@@ -434,17 +450,6 @@ export function WorldPlacePanel({
     );
   }
 
-  const visibleFacts = view.facts.filter(
-    (fact) => fact.source !== 'relation' || view.ahe.present,
-  );
-  const discoveryFact = visibleFacts.find(
-    (fact) => fact.kind === 'own' && fact.source === 'discovery',
-  );
-  const ownFact = visibleFacts.find((fact) => fact.kind === 'own');
-  const leadFact = discoveryFact ?? ownFact;
-  const otherFacts = leadFact
-    ? visibleFacts.filter((fact) => fact !== leadFact)
-    : visibleFacts;
   const stock = herbStock(view);
   const harvest = gateAction(actionFor(view.actions, 'harvest'), readOnly);
   const search = gateAction(actionFor(view.actions, 'search'), readOnly);
@@ -458,12 +463,67 @@ export function WorldPlacePanel({
       cache.status === 'available' &&
       Boolean(actionFor(view.actions, 'claim', cache.cacheId)),
   );
-  const hasActionSection = Boolean(
-    (harvest && stock) ||
-    showSearch ||
-    claimableCache ||
-    (view.ahe.present && relationAction),
+  const stockFact = (fact: WorldPlayerPlaceViewV1['facts'][number]) =>
+    Boolean(stock && fact.text.includes(`${stock.amount}/${stock.capacity}`));
+  const populationFact = (fact: WorldPlayerPlaceViewV1['facts'][number]) =>
+    view.populations.some((population) =>
+      fact.text.includes(`${population.size}/${population.capacity}`),
+    );
+  const aheFact = (fact: WorldPlayerPlaceViewV1['facts'][number]) =>
+    fact.text.startsWith(`${view.ahe.displayName}在`) ||
+    fact.text.startsWith(`${view.ahe.displayName}不`);
+  const harvestRuleFact = (fact: WorldPlayerPlaceViewV1['facts'][number]) =>
+    Boolean(
+      harvest &&
+      stock &&
+      (fact.text.includes('最多采') ||
+        (stock.recoverThresholdPercent !== undefined &&
+          fact.text.includes(`${stock.recoverThresholdPercent}%`) &&
+          fact.text.includes('容量'))),
+    );
+  const publicFacts = view.facts.filter(
+    (fact) => fact.kind === 'public' && fact.source !== 'relation',
   );
+  const discoveryFact = view.facts.find(
+    (fact) => fact.kind === 'own' && fact.source === 'discovery',
+  );
+  const placeInsightFact =
+    publicFacts.find(
+      (fact) =>
+        !stockFact(fact) &&
+        !populationFact(fact) &&
+        !aheFact(fact) &&
+        !harvestRuleFact(fact),
+    ) ?? undefined;
+  const aheLocationFact = publicFacts.find(
+    (fact) =>
+      fact.source === 'content' &&
+      fact.text.startsWith(`${view.ahe.displayName}在`) &&
+      view.ahe.location.displayName !== '' &&
+      fact.text.includes(view.ahe.location.displayName),
+  );
+  const leadFact =
+    discoveryFact ??
+    placeInsightFact ??
+    (!view.ahe.present ? aheLocationFact : undefined);
+  const otherFacts = view.facts.filter((fact) => {
+    if (fact === leadFact) return false;
+    if (fact.source === 'relation' || fact.source === 'discovery') return false;
+    if (stockFact(fact) || populationFact(fact)) return false;
+    if ((view.ahe.present || Boolean(relationAction)) && aheFact(fact)) {
+      return false;
+    }
+    if (harvestRuleFact(fact)) return false;
+    return true;
+  });
+  const hasActionSection = Boolean(
+    (harvest && stock) || showSearch || claimableCache || relationAction,
+  );
+  const hasDetails =
+    otherFacts.length > 0 ||
+    view.populations.length > 0 ||
+    (!view.ahe.present && !relationAction) ||
+    !hasActionSection;
 
   return (
     <section aria-label="此地动态" className="space-y-4">
@@ -528,7 +588,7 @@ export function WorldPlacePanel({
                 : 'primary'
             }
             pending={controller.pendingAction === 'search'}
-            disabled={!search.enabled}
+            disabled={Boolean(controller.pendingAction) || !search.enabled}
             onClick={() => void controller.search()}
           >
             {search.label}
@@ -563,70 +623,65 @@ export function WorldPlacePanel({
         view={view}
         pendingAction={controller.pendingAction}
         readOnly={readOnly}
+        showLocation={leadFact !== aheLocationFact}
         onRefresh={() => void controller.refreshRelation()}
       />
 
-      <details className="border-ink/10 border-t pt-3">
-        <summary className="text-ink-secondary min-h-11 cursor-pointer text-sm">
-          此地详情
-        </summary>
-        <div className="mt-2 space-y-2 text-xs leading-5">
-          {otherFacts.length > 0 ? (
-            <div>
-              <p className="text-ink-secondary">此地见闻</p>
-              <ul className="mt-1 space-y-1">
-                {otherFacts.map((fact, index) => (
-                  <li key={`${index}:${fact.text}`} className="text-ink">
-                    {fact.text}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {view.populations.length > 0 ? (
-            <div>
-              <p className="text-ink-secondary">人口</p>
-              <ul className="mt-1 space-y-1">
-                {view.populations.map((population) => (
-                  <li key={population.cohortId} className="text-ink">
-                    {population.displayName}{' '}
-                    <span className="font-mono tabular-nums">
-                      {population.size} / {population.capacity}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {!view.ahe.present && !relationAction ? (
-            <p className="text-ink-secondary">
-              {view.ahe.displayName}：
-              {view.ahe.status === 'active'
-                ? '尚在别处'
-                : view.ahe.status === 'dead'
-                  ? '已故'
-                  : view.ahe.status === 'missing'
-                    ? '失踪'
-                    : '已离开'}
-              {view.ahe.location.displayName
-                ? `，此刻在${view.ahe.location.displayName}`
-                : null}
-              。
-            </p>
-          ) : null}
-          {stock ? (
-            <p className="text-ink-secondary">
-              {stock.displayName}容量：{stock.capacity}
-              {stock.recoverThresholdPercent !== undefined
-                ? ` · 恢复期阈值：容量的 ${stock.recoverThresholdPercent}%`
-                : ''}
-            </p>
-          ) : null}
-          {!hasActionSection ? (
-            <p className="text-ink-secondary">此刻没有可执行的动作。</p>
-          ) : null}
-        </div>
-      </details>
+      {hasDetails ? (
+        <details className="border-ink/10 border-t pt-3">
+          <summary className="text-ink-secondary min-h-11 cursor-pointer text-sm">
+            此地详情
+          </summary>
+          <div className="mt-2 space-y-2 text-xs leading-5">
+            {otherFacts.length > 0 ? (
+              <div>
+                <p className="text-ink-secondary">此地见闻</p>
+                <ul className="mt-1 space-y-1">
+                  {otherFacts.map((fact, index) => (
+                    <li key={`${index}:${fact.text}`} className="text-ink">
+                      {fact.text}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {view.populations.length > 0 ? (
+              <div>
+                <p className="text-ink-secondary">人口</p>
+                <ul className="mt-1 space-y-1">
+                  {view.populations.map((population) => (
+                    <li key={population.cohortId} className="text-ink">
+                      {population.displayName}{' '}
+                      <span className="font-mono tabular-nums">
+                        {population.size} / {population.capacity}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {!view.ahe.present && !relationAction ? (
+              <p className="text-ink-secondary">
+                {view.ahe.displayName}：
+                {view.ahe.status === 'active'
+                  ? '尚在别处'
+                  : view.ahe.status === 'dead'
+                    ? '已故'
+                    : view.ahe.status === 'missing'
+                      ? '失踪'
+                      : '已离开'}
+                {view.ahe.location.displayName
+                  ? `，此刻在${view.ahe.location.displayName}`
+                  : null}
+                。
+              </p>
+            ) : null}
+            {!hasActionSection ? (
+              <p className="text-ink-secondary">此刻没有可执行的动作。</p>
+            ) : null}
+          </div>
+        </details>
+      ) : null}
 
       {controller.error && view ? (
         <div role="alert" className="flex flex-wrap items-center gap-2">
