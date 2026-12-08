@@ -23,6 +23,7 @@ import { getNpcState } from '@server/lib/repositories/world-simulation/actorRepo
 import { getCache } from '@server/lib/repositories/world-simulation/cacheRepository.js';
 import { WorldSimulationNotFoundError } from '@server/lib/repositories/world-simulation/errors.js';
 import { toPlayerStateMutationResponse } from '@server/player/application/state/ResourceMutationResponse.js';
+import { WorldSimulationClockService } from '../application/clock.js';
 import { WorldSimulationPlayerActionsService } from './playerActions.js';
 import { WorldPlayerError } from './playerErrors.js';
 import {
@@ -36,12 +37,21 @@ export class WorldSimulationPlayerService {
     @Inject(DRIZZLE_DATABASE) private readonly db: DbClient,
     @Inject(WorldSimulationPlayerActionsService)
     private readonly actions: WorldSimulationPlayerActionsService,
+    @Inject(WorldSimulationClockService)
+    private readonly clock: WorldSimulationClockService,
   ) {}
+
+  private requestClockCatchUp(): void {
+    void this.clock.maybeAdvance({ source: 'lazy' }).catch((error) => {
+      console.warn('[world-simulation] lazy clock catch-up failed', { error });
+    });
+  }
 
   async readPlace(
     actor: ActiveCultivatorRef,
     placeId: WorldPlayerPlaceId,
   ): Promise<{ success: true; data: WorldPlayerPlaceViewV1 }> {
+    this.requestClockCatchUp();
     return {
       success: true,
       data: await readWorldPlayerPlaceView(

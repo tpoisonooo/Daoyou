@@ -19,6 +19,7 @@ export const BACKGROUND_COMMAND_TYPES = [
   'sponsorship.cleanup',
   'sponsorship.admin-digest',
   'chat.maintenance',
+  'world-simulation.clock',
 ] as const;
 
 export type BackgroundCommandType = (typeof BACKGROUND_COMMAND_TYPES)[number];
@@ -99,6 +100,12 @@ export const BACKGROUND_COMMAND_DEFINITIONS = {
     version: 1,
     subject: `${BACKGROUND_COMMAND_SUBJECT_PREFIX}.sponsorship-admin-digest.v1`,
     scheduleBucketMs: 24 * 60 * 60_000,
+  },
+  // 世界时钟每分钟扫描一次；真正推进由世界锚点、Redis 锁和数据库 CAS 决定。
+  'world-simulation.clock': {
+    version: 1,
+    subject: `${BACKGROUND_COMMAND_SUBJECT_PREFIX}.world-simulation-clock.v1`,
+    scheduleBucketMs: 60_000,
   },
 } as const satisfies Record<
   BackgroundCommandType,

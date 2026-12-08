@@ -1,6 +1,7 @@
 import { InvasionModule } from '@server/invasion/invasion.module.js';
 import { LlmModule } from '@server/llm/llm.module.js';
 import { PresenceModule } from '@server/presence/presence.module.js';
+import { WorldSimulationModule } from '@server/world-simulation/world-simulation.module.js';
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { BaixiaoModule } from '../baixiao/baixiao.module.js';
@@ -23,6 +24,7 @@ import { RuntimeService } from './runtime.service.js';
     BaixiaoModule,
     InvasionModule,
     PresenceModule,
+    WorldSimulationModule,
     ScheduleModule.forRoot(),
   ],
   controllers: [InternalCronController],

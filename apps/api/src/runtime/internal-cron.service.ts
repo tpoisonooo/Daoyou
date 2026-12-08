@@ -20,6 +20,7 @@ import {
 } from '@server/runtime/jobs/internalCron.js';
 import { redPacketService } from '@server/social/application/RedPacketService.js';
 import { runSocialMaintenance } from '@server/social/social-lifecycle.js';
+import { WorldSimulationClockService } from '@server/world-simulation/application/clock.js';
 @Injectable()
 export class InternalCronService {
   constructor(
@@ -30,6 +31,8 @@ export class InternalCronService {
     @Inject(AuctionOperations) private readonly auction: AuctionOperations,
     @Inject(AuctionBuyOrderOperations)
     private readonly buyOrders: AuctionBuyOrderOperations,
+    @Inject(WorldSimulationClockService)
+    private readonly worldClock: WorldSimulationClockService,
   ) {}
 
   alchemyContestPrepare() {
@@ -82,5 +85,8 @@ export class InternalCronService {
   }
   sponsorshipAdminDigest() {
     return runSponsorshipAdminDigestJob();
+  }
+  worldSimulationClock() {
+    return this.worldClock.runCronPass();
   }
 }

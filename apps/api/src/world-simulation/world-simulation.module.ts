@@ -9,7 +9,9 @@ import { WorldSimulationAgentService } from './agents/agents.service.js';
 import { WorldSimulationFakeAgentService } from './agents/fakeAgents.js';
 import { WorldSimulationAgentsInternalController } from './agents/internal-world-simulation-agents.controller.js';
 import { WorldSimulationNativeAgentService } from './agents/nativeAgents.js';
+import { WorldSimulationClockController } from './api/internal-world-simulation-clock.controller.js';
 import { WorldSimulationInternalController } from './api/internal-world-simulation.controller.js';
+import { WorldSimulationClockService } from './application/clock.js';
 import { WorldSimulationExecutorService } from './application/executor.js';
 import { WorldSimulationProposalService } from './application/proposals.js';
 import { WorldSimulationSeedService } from './application/seed.js';
@@ -24,6 +26,7 @@ import { WorldTerminalDemoService } from './player/terminalDemo.js';
   imports: [DatabaseModule, LlmModule, PlayerStateModule],
   controllers: [
     WorldSimulationInternalController,
+    WorldSimulationClockController,
     WorldSimulationAgentsInternalController,
     WorldSimulationPlayerController,
     WorldSimulationTerminalDemoController,
@@ -33,6 +36,7 @@ import { WorldTerminalDemoService } from './player/terminalDemo.js';
     WorldSimulationStateService,
     WorldSimulationProposalService,
     WorldSimulationExecutorService,
+    WorldSimulationClockService,
     WorldSimulationActorViewService,
     WorldSimulationFakeAgentService,
     WorldSimulationNativeAgentService,
@@ -43,5 +47,6 @@ import { WorldTerminalDemoService } from './player/terminalDemo.js';
     WorldTerminalDemoService,
     InternalCronGuard,
   ],
+  exports: [WorldSimulationClockService],
 })
 export class WorldSimulationModule {}
