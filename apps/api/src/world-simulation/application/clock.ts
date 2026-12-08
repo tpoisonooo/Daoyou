@@ -26,10 +26,20 @@ import {
   isRedisLockContention,
   withRedisLock,
 } from '@server/lib/redis/lock.js';
+import { lockCache } from '@server/lib/repositories/world-simulation/cacheRepository.js';
+import {
+  claimDueWorldClocks,
+  listDueWorldClocks,
+} from '@server/lib/repositories/world-simulation/clockRepository.js';
 import {
   WorldSimulationConflictError,
   WorldSimulationIntegrityError,
 } from '@server/lib/repositories/world-simulation/errors.js';
+import {
+  ensureWorldCacheEscrowBacking,
+  worldLedgerCacheQuantities,
+  worldLedgerItemResourceIndex,
+} from '@server/lib/repositories/world-simulation/ledgerRepository.js';
 import {
   getProposal,
   getVerdictForProposal,
@@ -45,16 +55,6 @@ import {
   getSchedule,
   type ClaimedWorldSchedule,
 } from '@server/lib/repositories/world-simulation/scheduleRepository.js';
-import {
-  claimDueWorldClocks,
-  listDueWorldClocks,
-} from '@server/lib/repositories/world-simulation/clockRepository.js';
-import { lockCache } from '@server/lib/repositories/world-simulation/cacheRepository.js';
-import {
-  ensureWorldCacheEscrowBacking,
-  worldLedgerCacheQuantities,
-  worldLedgerItemResourceIndex,
-} from '@server/lib/repositories/world-simulation/ledgerRepository.js';
 import { getApplicationReceipt } from '@server/lib/repositories/world-simulation/transitionReceiptRepository.js';
 import {
   advanceWorldClock,
@@ -339,10 +339,20 @@ export class WorldSimulationClockService {
       };
     }
     this.lastLazyAttemptAt = now;
+    return this.runTick({
+      now: input?.now,
+      source: input?.source ?? 'lazy',
+    });
+  }
+
+  runTick(input?: {
+    now?: Date;
+    source?: string;
+  }): Promise<WorldClockPassResult> {
     return this.advance({
       maxTicks: 1,
       now: input?.now,
-      source: input?.source ?? 'lazy',
+      source: input?.source ?? 'tick',
     });
   }
 
