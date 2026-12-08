@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DatabaseModule } from '../database/database.module.js';
 import { LlmModule } from '../llm/llm.module.js';
+import { PlayerStateModule } from '../player/player-state.module.js';
 import { InternalCronGuard } from '../runtime/internal-cron.guard.js';
 import { WorldSimulationActorViewService } from './agents/actorView.js';
 import { WorldSimulationHeavenService } from './agents/adjudication.js';
@@ -13,12 +14,19 @@ import { WorldSimulationExecutorService } from './application/executor.js';
 import { WorldSimulationProposalService } from './application/proposals.js';
 import { WorldSimulationSeedService } from './application/seed.js';
 import { WorldSimulationStateService } from './application/state.js';
+import { WorldSimulationPlayerActionsService } from './player/playerActions.js';
+import { WorldSimulationPlayerController } from './player/player.controller.js';
+import { WorldSimulationPlayerService } from './player/player.service.js';
+import { WorldSimulationTerminalDemoController } from './player/terminal-demo.controller.js';
+import { WorldTerminalDemoService } from './player/terminalDemo.js';
 
 @Module({
-  imports: [DatabaseModule, LlmModule],
+  imports: [DatabaseModule, LlmModule, PlayerStateModule],
   controllers: [
     WorldSimulationInternalController,
     WorldSimulationAgentsInternalController,
+    WorldSimulationPlayerController,
+    WorldSimulationTerminalDemoController,
   ],
   providers: [
     WorldSimulationSeedService,
@@ -30,6 +38,9 @@ import { WorldSimulationStateService } from './application/state.js';
     WorldSimulationNativeAgentService,
     WorldSimulationHeavenService,
     WorldSimulationAgentService,
+    WorldSimulationPlayerActionsService,
+    WorldSimulationPlayerService,
+    WorldTerminalDemoService,
     InternalCronGuard,
   ],
 })
