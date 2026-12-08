@@ -47,4 +47,5 @@ export const BACKGROUND_SCHEDULES = [
     type: 'sponsorship.admin-digest',
     expression: SPONSORSHIP_ADMIN_DIGEST_SCHEDULE,
   },
+  { type: 'world-simulation.clock', expression: '* * * * *' },
 ] satisfies ReadonlyArray<{ type: BackgroundCommandType; expression: string }>;
