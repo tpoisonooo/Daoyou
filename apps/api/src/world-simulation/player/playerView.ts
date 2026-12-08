@@ -63,6 +63,7 @@ import {
   withWorldSimulationStateSnapshot,
   type WorldStateAssembly,
 } from '../application/catalogState.js';
+import { buildWorldClockView } from '../application/clock.js';
 import { worldItemDisplayName } from './playerItems.js';
 
 const HERB_RESOURCE_ID = BAISHUI_RESOURCE_IDS.herb;
@@ -309,17 +310,17 @@ function aheRouteViewOf(
 
 function worldClockViewOf(
   clock: WorldClockState | null,
+  world: WorldStateAssembly['world'],
 ): WorldPlayerClockViewV1 | undefined {
-  const config = resolveWorldSimulationClockConfig(getRuntimeEnvironment());
-  if (!config.enabled) return undefined;
-  const nextTickAt = clock?.clockSettledAt
-    ? new Date(
-        clock.clockSettledAt.getTime() + config.tickIntervalMs,
-      ).toISOString()
-    : undefined;
+  const view = buildWorldClockView({
+    world,
+    clockSettledAt: clock?.clockSettledAt ?? null,
+    config: resolveWorldSimulationClockConfig(getRuntimeEnvironment()),
+  });
+  if (!view.enabled) return undefined;
   return {
-    tickIntervalMs: config.tickIntervalMs,
-    ...(nextTickAt === undefined ? {} : { nextTickAt }),
+    tickIntervalMs: view.tickIntervalMs,
+    ...(view.nextTickAt === null ? {} : { nextTickAt: view.nextTickAt }),
   };
 }
 
@@ -947,7 +948,7 @@ export async function readWorldPlayerPlaceView(
         placeId,
         storyProgress,
         cacheStatusChangedTicks,
-        clock: worldClockViewOf(clock),
+        clock: worldClockViewOf(clock, assembly.world),
       }),
     );
   });
