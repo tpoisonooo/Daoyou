@@ -1186,6 +1186,30 @@ function applySchedule(
   return null;
 }
 
+/**
+ * A visible activity is a durable, auditable fact and nothing else: it must
+ * not touch stocks, caches, populations, NPC state or the ledger.
+ */
+function applyActivityObserve(
+  op: Extract<
+    WorldMutationProgramV1['ops'][number],
+    { op: 'activity.observe' }
+  >,
+  _opIndex: number,
+  _context: ApplyContext,
+  working: WorkingState,
+): WorldSimulationRejection | null {
+  working.facts.push({
+    kind: 'activity.observed',
+    activityId: op.activityId,
+    location: op.location,
+    category: op.category,
+    summary: op.summary,
+    evidenceRefs: op.evidenceRefs,
+  });
+  return null;
+}
+
 function applyAssertions(
   op: Extract<
     WorldMutationProgramV1['ops'][number],
@@ -1305,6 +1329,8 @@ function applyOperation(
       return applyDoctrine(op, opIndex, context, working);
     case 'schedule.create':
       return applySchedule(op, opIndex, context, working);
+    case 'activity.observe':
+      return applyActivityObserve(op, opIndex, context, working);
   }
 }
 

@@ -57,6 +57,7 @@ export {
 } from '../world-simulation/canonical.js';
 export {
   WORLD_FACT_KINDS,
+  WorldActivityObservedFactSchema,
   WorldCacheClaimedFactSchema,
   WorldCacheCreatedFactSchema,
   WorldCacheDecayedFactSchema,
@@ -132,9 +133,12 @@ export type {
   WorldPopulationCohortV1,
 } from '../world-simulation/populations.js';
 export {
+  WORLD_ACTIVITY_CATEGORIES,
+  WORLD_ACTIVITY_SUMMARY_MAX_LENGTH,
   WORLD_MUTATION_OP_KINDS,
   WORLD_MUTATION_PROGRAM_VERSION,
   WORLD_STOCK_TRANSFER_REASONS,
+  WorldActivityObserveOperationSchema,
   WorldAssertCacheAvailableOperationSchema,
   WorldAssertStockAtLeastOperationSchema,
   WorldAssertStockRevisionOperationSchema,
@@ -155,6 +159,7 @@ export {
   WorldStockTransferOperationSchema,
 } from '../world-simulation/program.js';
 export type {
+  WorldActivityCategory,
   WorldMutationOpKind,
   WorldMutationOperation,
   WorldMutationProgramV1,

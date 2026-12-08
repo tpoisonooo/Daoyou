@@ -36,6 +36,7 @@ const WORLD_APPLIED_FACT_REF_KIND_MAP = {
   'relation.updated': true,
   'doctrine.revised': true,
   'schedule.created': true,
+  'activity.observed': true,
 } satisfies Record<WorldFactV1['kind'], true>;
 
 export type WorldAppliedFactKind = keyof typeof WORLD_APPLIED_FACT_REF_KIND_MAP;
@@ -56,6 +57,7 @@ export const WORLD_APPLIED_FACT_REF_KINDS = Object.keys(
  * - relation.updated: `${worldActorKey(npc)}>${player.id}`
  * - doctrine.revised: revisionId
  * - schedule.created: scheduleId
+ * - activity.observed: activityId
  */
 export const WorldAppliedFactRefV1Schema = z.strictObject({
   kind: z.enum(WORLD_APPLIED_FACT_REF_KINDS),

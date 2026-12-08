@@ -368,7 +368,7 @@ describe('world simulation subjects', () => {
     expect(
       WORLD_SIMULATION_MESSAGE_DEFINITIONS['world.simulation.wake'],
     ).toEqual({ version: 1, subject: WORLD_SIMULATION_WAKE_SUBJECT });
-    expect(WORLD_APPLIED_FACT_REF_KINDS).toHaveLength(12);
+    expect(WORLD_APPLIED_FACT_REF_KINDS).toHaveLength(13);
     expect(
       WorldAppliedFactRefV1Schema.parse({
         kind: 'stock.grown',
@@ -393,6 +393,12 @@ describe('world simulation subjects', () => {
         ref: 'cache.changqi.foothill-slope',
       }).kind,
     ).toBe('cache.decayed');
+    expect(
+      WorldAppliedFactRefV1Schema.parse({
+        kind: 'activity.observed',
+        ref: 'activity.baishui-town.dawn-ferry',
+      }).kind,
+    ).toBe('activity.observed');
   });
 });
 

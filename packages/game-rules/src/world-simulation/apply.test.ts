@@ -165,6 +165,18 @@ function settleOp(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function activityObserveOp(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'activity.observe',
+    activityId: 'activity.huangfeng.patrol-foothill-slope',
+    location: foothill,
+    category: 'patrol',
+    summary: '巡山沿柳坡与石阶走动，看见采药人先驱离再查货。',
+    evidenceRefs: [evidence.wanqiaoPatrol],
+    ...overrides,
+  };
+}
+
 type FixtureStock = {
   stock: {
     resourceId: string;
@@ -251,6 +263,7 @@ const fullProgram = makeProgram([
       knowledgeRefs: [evidence.wanqiaoPatrol],
     },
   },
+  activityObserveOp(),
 ]);
 
 function expectOk(result: WorldSimulationResultV1): WorldSimulationPlanV1 {
@@ -296,6 +309,7 @@ describe('pure world transition reducer', () => {
       'relation.updated',
       'doctrine.revised',
       'schedule.created',
+      'activity.observed',
     ]);
     expect(result.ledger.map((movement) => movement.kind)).toEqual([
       'growth',
@@ -359,6 +373,103 @@ describe('pure world transition reducer', () => {
     expect(after.world.tick).toBe(101);
     expect(worldResourceTotal(before, HERB)).toBe(123n);
     expect(worldResourceTotal(after, HERB)).toBe(125n);
+  });
+
+  it('records visible activities without touching stocks, ledger or NPC state', () => {
+    const state = makeState();
+    const before = parseState(state);
+    const silentCatalog = makeCatalog({
+      storyProtection: makeStoryProtection({ silentLocations: [ferry] }),
+    });
+    const program = makeProgram([
+      activityObserveOp(),
+      activityObserveOp({
+        activityId: 'activity.baishui-town.dawn-ferry',
+        location: ferry,
+        category: 'ferry',
+        summary: '镇渡天亮横渡到白水渡石阶靠岸。',
+        evidenceRefs: [evidence.storyBeatMineBaishui],
+      }),
+    ]);
+    const result = expectOk(
+      runTransition({
+        actor: actors.world,
+        program,
+        state,
+        catalog: silentCatalog,
+      }),
+    );
+
+    expect(result.facts.map((fact) => fact.kind)).toEqual([
+      'activity.observed',
+      'activity.observed',
+    ]);
+    expect(result.facts[0]).toEqual({
+      kind: 'activity.observed',
+      activityId: 'activity.huangfeng.patrol-foothill-slope',
+      location: foothill,
+      category: 'patrol',
+      summary: '巡山沿柳坡与石阶走动，看见采药人先驱离再查货。',
+      evidenceRefs: [evidence.wanqiaoPatrol],
+    });
+    expect(result.facts[1]).toMatchObject({
+      activityId: 'activity.baishui-town.dawn-ferry',
+      location: ferry,
+      category: 'ferry',
+    });
+    expect(result.ledger).toEqual([]);
+    expect(result.cacheClaims).toEqual([]);
+    expect(result.stateDeltas).toEqual({
+      version: 1,
+      world: { ...before.world, revision: 8, tick: 101 },
+      stocks: [],
+      cohorts: [],
+      caches: [],
+      npcStates: [],
+      relations: [],
+      doctrines: [],
+      schedules: [],
+      ledger: [],
+    });
+    expect(before.world.revision).toBe(7);
+    expect(
+      runTransition({
+        actor: actors.world,
+        program,
+        state,
+        catalog: silentCatalog,
+      }),
+    ).toEqual(result);
+  });
+
+  it('rejects non-world, silent-custom and duplicate activity observations', () => {
+    const silentCatalog = makeCatalog({
+      storyProtection: makeStoryProtection({ silentLocations: [ferry] }),
+    });
+    expectFailure(
+      runTransition({
+        actor: actors.huangfeng,
+        program: makeProgram([activityObserveOp()]),
+      }),
+      'unauthorized_actor',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([
+          activityObserveOp({ location: ferry, category: 'custom' }),
+        ]),
+        catalog: silentCatalog,
+      }),
+      'silent_location',
+    );
+    expectFailure(
+      runTransition({
+        actor: actors.world,
+        program: makeProgram([activityObserveOp(), activityObserveOp()]),
+      }),
+      'duplicate_identifier',
+    );
   });
 
   it('advances each touched entity revision once per applied program', () => {
@@ -1801,7 +1912,7 @@ describe('pure world transition reducer', () => {
     const result = expectOk(
       runTransition({ actor: actors.world, program, state, catalog }),
     );
-    expect(result.facts).toHaveLength(8);
+    expect(result.facts).toHaveLength(9);
     expect({ state, catalog, program }).toEqual(snapshot);
   });
 

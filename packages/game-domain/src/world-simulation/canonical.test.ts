@@ -115,6 +115,40 @@ const moveProgramB = {
   version: 1,
 } satisfies WorldMutationProgramV1;
 
+const activityProgramA = {
+  version: 1,
+  kind: 'world.mutation.program',
+  ops: [
+    {
+      op: 'activity.observe',
+      activityId: 'activity.baishui-town.dawn-ferry',
+      location: {
+        kind: 'area',
+        areaId: 'TN_YUE_01',
+        placeId: 'baishui-ferry',
+      },
+      category: 'ferry',
+      summary: '镇渡天亮开船。',
+      evidenceRefs: [{ source: 'content', refId: 'town-ferry' }],
+    },
+  ],
+} satisfies WorldMutationProgramV1;
+
+const activityProgramB = {
+  ops: [
+    {
+      evidenceRefs: [{ refId: 'town-ferry', source: 'content' }],
+      summary: '镇渡天亮开船。',
+      category: 'ferry',
+      location: { placeId: 'baishui-ferry', areaId: 'TN_YUE_01', kind: 'area' },
+      activityId: 'activity.baishui-town.dawn-ferry',
+      op: 'activity.observe',
+    },
+  ],
+  kind: 'world.mutation.program',
+  version: 1,
+} satisfies WorldMutationProgramV1;
+
 describe('canonical world simulation JSON', () => {
   it('sorts object keys so property insertion order cannot change the hash input', () => {
     expect(worldMutationProgramHashInput(programA)).toBe(
@@ -180,6 +214,22 @@ describe('canonical world simulation JSON', () => {
         ],
       }),
     ).toThrow();
+  });
+
+  it('canonicalizes a world activity observation by stable key order', () => {
+    const expected =
+      '{"kind":"world.mutation.program","ops":[{"activityId":"activity.baishui-town.dawn-ferry","category":"ferry","evidenceRefs":[{"refId":"town-ferry","source":"content"}],"location":{"areaId":"TN_YUE_01","kind":"area","placeId":"baishui-ferry"},"op":"activity.observe","summary":"镇渡天亮开船。"}],"version":1}';
+    expect(worldMutationProgramHashInput(activityProgramA)).toBe(expected);
+    expect(worldMutationProgramHashInput(activityProgramB)).toBe(expected);
+    expect(worldMutationProgramsEqual(activityProgramA, activityProgramB)).toBe(
+      true,
+    );
+    expect(
+      worldMutationProgramsEqual(activityProgramA, {
+        ...activityProgramA,
+        ops: [{ ...activityProgramA.ops[0], category: 'patrol' }],
+      }),
+    ).toBe(false);
   });
 
   it('rejects unknown program fields instead of hashing them', () => {

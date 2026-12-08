@@ -743,6 +743,13 @@
       "when": 1796712222745,
       "tag": "0106_world_simulation_living_schedules",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1796725542752,
+      "tag": "0107_world_simulation_activity_facts",
+      "breakpoints": true
     }
   ]
 }

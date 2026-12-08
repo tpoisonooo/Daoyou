@@ -240,6 +240,18 @@ function scheduleCreate(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function activityObserve(overrides: Record<string, unknown> = {}) {
+  return {
+    op: 'activity.observe',
+    activityId: 'activity.huangfeng.patrol-foothill-slope',
+    location: foothill,
+    category: 'patrol',
+    summary: '巡山沿柳坡与石阶走动，看见采药人先驱离再查货。',
+    evidenceRefs: [evidence.wanqiaoPatrol],
+    ...overrides,
+  };
+}
+
 function populationTransition(overrides: Record<string, unknown> = {}) {
   return {
     op: 'population.transition',
@@ -276,6 +288,7 @@ describe('static world mutation validation', () => {
         ]),
       ],
       [actors.wanqiao, makeProgram([scheduleCreate()])],
+      [actors.world, makeProgram([activityObserve()])],
       [
         actors.world,
         makeProgram([
@@ -296,6 +309,7 @@ describe('static world mutation validation', () => {
           relationUpsert(),
           doctrineRevise(),
           scheduleCreate(),
+          activityObserve(),
         ]),
       ],
     ];
@@ -785,6 +799,130 @@ describe('static world mutation validation', () => {
       }),
       'budget_exceeded',
     );
+  });
+
+  it('accepts only world-observed activities with registered places and evidence', () => {
+    expect(
+      validate({
+        actor: actors.world,
+        program: makeProgram([
+          activityObserve(),
+          activityObserve({
+            activityId: 'activity.huangfeng.inspect-ferry-cargo-and-tax',
+            location: ferry,
+            summary: '巡山在白水渡石阶翻看药篓，只停在渡埠。',
+          }),
+        ]),
+      }).ok,
+    ).toBe(true);
+
+    const silentCatalog = makeCatalog({
+      storyProtection: makeStoryProtection({ silentLocations: [ferry] }),
+    });
+    const cases: Array<
+      [WorldActorRef, unknown, WorldSimulationRejectionCode, unknown?]
+    > = [
+      [
+        actors.huangfeng,
+        makeProgram([activityObserve()]),
+        'unauthorized_actor',
+      ],
+      [actors.ahe, makeProgram([activityObserve()]), 'unauthorized_actor'],
+      [
+        actors.world,
+        makeProgram([
+          activityObserve({
+            location: {
+              kind: 'area',
+              areaId: 'TN_YUE_01',
+              placeId: 'reed-berth',
+            },
+          }),
+        ]),
+        'unknown_location',
+      ],
+      [
+        actors.world,
+        makeProgram([
+          activityObserve({
+            evidenceRefs: [{ source: 'proposal', refId: 'proposal.001' }],
+          }),
+        ]),
+        'evidence_invalid_source',
+      ],
+      [
+        actors.world,
+        makeProgram([
+          activityObserve({
+            evidenceRefs: [evidence.wanqiaoPatrol, evidence.wanqiaoPatrol],
+          }),
+        ]),
+        'evidence_duplicate',
+      ],
+    ];
+    for (const [actor, program, code, catalog] of cases) {
+      expectRejection(validate({ actor, program, catalog }), code);
+    }
+
+    const publicSilent = validate({
+      actor: actors.world,
+      program: makeProgram([activityObserve({ location: ferry })]),
+      catalog: silentCatalog,
+    });
+    expect(publicSilent.ok).toBe(true);
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([
+          activityObserve({ location: ferry, category: 'custom' }),
+        ]),
+        catalog: silentCatalog,
+      }),
+      'silent_location',
+    );
+    expect(
+      validate({
+        actor: actors.world,
+        program: makeProgram([activityObserve({ category: 'custom' })]),
+      }).ok,
+    ).toBe(true);
+
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([activityObserve(), activityObserve()]),
+      }),
+      'duplicate_identifier',
+    );
+    expectRejection(
+      validate({
+        actor: actors.world,
+        program: makeProgram([
+          activityObserve(),
+          activityObserve({ activityId: 'activity.huangfeng.horn-call' }),
+        ]),
+        budgets: {
+          ...WORLD_SIMULATION_BUDGETS_V1,
+          maxOpsPerKind: {
+            ...WORLD_SIMULATION_BUDGETS_V1.maxOpsPerKind,
+            'activity.observe': 1,
+          },
+        },
+      }),
+      'budget_exceeded',
+    );
+    for (const op of [
+      activityObserve({ summary: '' }),
+      activityObserve({ category: 'raid' }),
+      activityObserve({ activityId: '' }),
+      activityObserve({ evidenceRefs: [] }),
+      activityObserve({ expectedRevision: 1 }),
+    ]) {
+      expectRejection(
+        validate({ actor: actors.world, program: rawProgram([op]) }),
+        'invalid_program',
+      );
+    }
   });
 
   it('enforces operation, per-resource and cache-item budgets', () => {
