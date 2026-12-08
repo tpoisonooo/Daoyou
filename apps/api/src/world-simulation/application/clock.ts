@@ -2,7 +2,11 @@ import {
   WORLD_SIMULATION_CONTRACT_VERSION,
   WorldTransitionVerdictRecordV1Schema,
 } from '@daoyou/contracts/world-simulation';
-import { WORLD_SIMULATION_WORLD_ID } from '@daoyou/game-content/world-simulation';
+import {
+  CHANGQI_CACHE_TEMPLATE,
+  WORLD_SIMULATION_SEED_PAYLOAD,
+  WORLD_SIMULATION_WORLD_ID,
+} from '@daoyou/game-content/world-simulation';
 import {
   WorldTransitionVerdictV1Schema,
   type WorldMutationProgramV1,
@@ -45,11 +49,18 @@ import {
   claimDueWorldClocks,
   listDueWorldClocks,
 } from '@server/lib/repositories/world-simulation/clockRepository.js';
+import { lockCache } from '@server/lib/repositories/world-simulation/cacheRepository.js';
+import {
+  ensureWorldCacheEscrowBacking,
+  worldLedgerCacheQuantities,
+  worldLedgerItemResourceIndex,
+} from '@server/lib/repositories/world-simulation/ledgerRepository.js';
 import { getApplicationReceipt } from '@server/lib/repositories/world-simulation/transitionReceiptRepository.js';
 import {
   advanceWorldClock,
   getWorldClock,
   initializeWorldClockAnchor,
+  lockWorldState,
 } from '@server/lib/repositories/world-simulation/worldStateRepository.js';
 import { and, asc, eq, lt, notExists, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -82,6 +93,12 @@ const SCHEDULE_CLAIM_LIMIT = 16;
 const MAX_DUE_SCHEDULES_PER_TICK = 64;
 const STALE_PROPOSAL_SWEEP_LIMIT = 32;
 const DAILY_SETTLEMENT_HANDLER = 'daily-settlement';
+const LEDGER_ITEM_RESOURCES = worldLedgerItemResourceIndex(
+  WORLD_SIMULATION_SEED_PAYLOAD.resources.map((seed) => ({
+    resourceId: seed.resource.resourceId,
+    itemIds: seed.itemIds,
+  })),
+);
 
 export interface WorldClockViewV1 {
   enabled: boolean;
@@ -591,6 +608,9 @@ export class WorldSimulationClockService {
         handlers: [],
       };
     }
+    if (handlerKey === 'cache.changqi.decay') {
+      await this.ensureCacheEscrowBackingForHandler();
+    }
     if (handlerKey === 'changqi.terminal-demo') {
       for (let attempt = 1; attempt <= MAX_HANDLER_ATTEMPTS; attempt += 1) {
         const result = await this.terminalDemo.bootstrap();
@@ -858,6 +878,31 @@ export class WorldSimulationClockService {
     }
     if (outcome.status === 'stale') return { status: 'stale' };
     return { status: 'rejected', rationale: outcome.verdict.verdict.rationale };
+  }
+
+  /**
+   * A cache created before cache-storage escrow existed is backfilled from its
+   * source actor under the world row + cache row locks. This never mints and is
+   * idempotent; the claim/decay program that follows can then move the escrow
+   * balance with a balanced ledger leg.
+   */
+  private async ensureCacheEscrowBackingForHandler(): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const world = await lockWorldState(tx, WORLD_ID);
+      const cache = await lockCache(
+        tx,
+        WORLD_ID,
+        CHANGQI_CACHE_TEMPLATE.cacheId,
+      );
+      if (cache.status !== 'available') return;
+      await ensureWorldCacheEscrowBacking(tx, {
+        worldId: WORLD_ID,
+        worldRevision: world.revision,
+        backingRef: cache.cacheId,
+        sourceActor: cache.sourceActor,
+        items: worldLedgerCacheQuantities(cache.items, LEDGER_ITEM_RESOURCES),
+      });
+    });
   }
 
   private async completeClaimedSchedule(input: {

@@ -41,6 +41,11 @@ import {
 } from '@daoyou/game-rules/world-simulation';
 import { WorldSimulationIntegrityError } from '@server/lib/repositories/world-simulation/errors.js';
 import {
+  WORLD_LEDGER_EXTERNAL_IDS,
+  worldLedgerCacheQuantities,
+  worldLedgerItemResourceIndex,
+} from '@server/lib/repositories/world-simulation/ledgerRepository.js';
+import {
   locationGrowthRuleId,
   type WorldStateAssembly,
 } from './catalogState.js';
@@ -50,9 +55,15 @@ const GROWTH_PROFILE = WORLD_SIMULATION_SEED_PAYLOAD.growthProfile;
 const NUMBERS = BAISHUI_PROVISIONAL_PROFILE;
 const WANQIAO_ORDER_EXTERNAL_ID = 'asset.wanqiao.pharmacy-order';
 const HUANGFENG_TAX_EXTERNAL_ID = 'asset.huangfeng.drug-tax';
-const CACHE_STORAGE_EXTERNAL_ID = 'asset.world.cache-storage';
+const CACHE_STORAGE_EXTERNAL_ID = WORLD_LEDGER_EXTERNAL_IDS.cacheStorage;
 const MAX_GROWTH_CHUNKS_PER_STOCK = 16;
 const MAX_PROGRAM_OPS = 60;
+const LEDGER_ITEM_RESOURCES = worldLedgerItemResourceIndex(
+  WORLD_SIMULATION_SEED_PAYLOAD.resources.map((seed) => ({
+    resourceId: seed.resource.resourceId,
+    itemIds: seed.itemIds,
+  })),
+);
 
 const GROWTH_MODE_POLICY: WorldStockGrowthModePolicyV1 = {
   thresholdPercentOfCapacity:
@@ -1097,20 +1108,12 @@ interface ConservedCacheItem {
 function conservedCacheItems(
   items: readonly { itemId: string; quantity: string }[],
 ): ConservedCacheItem[] {
-  const result: ConservedCacheItem[] = [];
-  for (const item of items) {
-    const seed = WORLD_SIMULATION_SEED_PAYLOAD.resources.find(
-      (candidate) =>
-        candidate.resource.transferable &&
-        candidate.itemIds.includes(item.itemId),
-    );
-    if (!seed) continue;
-    result.push({
-      resourceId: seed.resource.resourceId,
+  return worldLedgerCacheQuantities(items, LEDGER_ITEM_RESOURCES).map(
+    (item) => ({
+      resourceId: item.resourceId,
       quantity: parseWorldAmount(item.quantity),
-    });
-  }
-  return result;
+    }),
+  );
 }
 
 function externalBalance(
