@@ -12,6 +12,7 @@ import {
   type WorldBaishuiScheduleHandlerV1,
 } from '@daoyou/game-content/world-simulation';
 import {
+  WORLD_ACTIVITY_SUMMARY_MAX_LENGTH,
   WorldMutationProgramV1Schema,
   formatWorldAmount,
   parseWorldAmount,
@@ -21,6 +22,7 @@ import {
   worldLocationKey,
   worldResourceLedgerAccountKey,
   worldStockKey,
+  type WorldActivityCategory,
   type WorldActorRef,
   type WorldKnowledgeRef,
   type WorldLocationRef,
@@ -58,6 +60,8 @@ const HUANGFENG_TAX_EXTERNAL_ID = 'asset.huangfeng.drug-tax';
 const CACHE_STORAGE_EXTERNAL_ID = WORLD_LEDGER_EXTERNAL_IDS.cacheStorage;
 const MAX_GROWTH_CHUNKS_PER_STOCK = 16;
 const MAX_PROGRAM_OPS = 60;
+const DAWN_FERRY_ACTIVITY_ID = 'activity.baishui-town.dawn-ferry';
+const SEARCH_CHANGQI_ACTIVITY_ID = 'activity.baishui-town.search-changqi';
 const LEDGER_ITEM_RESOURCES = worldLedgerItemResourceIndex(
   WORLD_SIMULATION_SEED_PAYLOAD.resources.map((seed) => ({
     resourceId: seed.resource.resourceId,
@@ -294,6 +298,56 @@ function programBuild(input: {
       ? {}
       : { legacyUnbackedCache: input.legacyUnbackedCache }),
   };
+}
+
+function scheduleSeedLocation(scheduleId: string): WorldLocationRef | null {
+  return (
+    WORLD_SIMULATION_SEED_PAYLOAD.schedules.find(
+      (seed) => seed.scheduleId === scheduleId,
+    )?.location ?? null
+  );
+}
+
+function activityOperation(input: {
+  activityId: string;
+  location: WorldLocationRef;
+  category: WorldActivityCategory;
+  summary: string;
+  evidenceRefs: readonly WorldKnowledgeRef[];
+}): Extract<WorldMutationOperation, { op: 'activity.observe' }> {
+  const evidenceRefs = dedupeKnowledgeRefs(input.evidenceRefs).slice(0, 16);
+  const summary = input.summary
+    .trim()
+    .slice(0, WORLD_ACTIVITY_SUMMARY_MAX_LENGTH);
+  if (summary.length === 0 || evidenceRefs.length === 0) {
+    fail(`activity ${input.activityId} needs a visible summary and evidence`);
+  }
+  return {
+    op: 'activity.observe',
+    activityId: input.activityId,
+    location: input.location,
+    category: input.category,
+    summary,
+    evidenceRefs,
+  };
+}
+
+function activityBuild(input: {
+  handler: ClockScheduleHandlerInput;
+  activityId: string;
+  location: WorldLocationRef;
+  category: WorldActivityCategory;
+  summary: string;
+  evidenceRefs: readonly WorldKnowledgeRef[];
+  detail: string;
+}): ClockProgramBuild {
+  return programBuild({
+    ops: [
+      assertWorldRevision(input.handler.assembly.world.revision),
+      activityOperation(input),
+    ],
+    ...scheduleIntent(input.handler, input.detail),
+  });
 }
 
 function readWorkingWorld(state: WorldSimulationStateV1): WorkingWorld {
@@ -763,10 +817,41 @@ function townDawnFerry(input: ClockScheduleHandlerInput): ClockProgramBuild {
   if (handler?.handlerKey !== 'baishui-town.dawn-ferry') {
     fail('the town dawn ferry handler binding is missing');
   }
-  return markerBuild(
-    input,
-    `镇渡从${locationLabel(handler.from)}开往${locationLabel(handler.to)}的班次只作为可见日程，不伪造聚合人口或库存移动；剧情窗口时延后，不永久停渡。`,
+  // The landing is where the crossing becomes publicly visible. Recording it
+  // there is the narrow world-only silent-zone exception for schedule
+  // categories; the summary keeps the boat out of the reed-berth window.
+  return activityBuild({
+    handler: input,
+    activityId: DAWN_FERRY_ACTIVITY_ID,
+    location: handler.to,
+    category: 'ferry',
+    summary:
+      '镇渡天亮从白水镇开船，横渡到白水渡石阶靠岸，客人先下、药包后卸；只在渡埠停靠，不往芦苇后的旧泊位去。',
+    evidenceRefs: input.schedule.intent.knowledgeRefs,
+    detail: `镇渡班次按例开行，停靠${locationLabel(handler.to)}渡埠；只记录可见班次，不改动聚合人口或库存。`,
+  });
+}
+
+function patrolRouteStep(
+  routeId: string,
+  location: WorldLocationRef,
+): {
+  route: (typeof BAISHUI_LIVING_ROUTINES.routes)[number];
+  step: WorldBaishuiLivingRouteStepV1;
+} {
+  const route = BAISHUI_LIVING_ROUTINES.routes.find(
+    (entry) => entry.routeId === routeId,
   );
+  if (!route) {
+    fail(`living route ${routeId} is missing`);
+  }
+  const step = route.steps.find((entry) =>
+    sameWorldLocation(entry.location, location),
+  );
+  if (!step) {
+    fail(`living route ${routeId} has no step at ${locationLabel(location)}`);
+  }
+  return { route, step };
 }
 
 function huangfengPatrol(input: ClockScheduleHandlerInput): ClockProgramBuild {
@@ -777,10 +862,27 @@ function huangfengPatrol(input: ClockScheduleHandlerInput): ClockProgramBuild {
   ) {
     fail('the Huangfeng patrol handler binding is missing');
   }
-  return markerBuild(
-    input,
-    `黄枫谷巡山${handler.patrolLeg === 'foothill' ? '接引亭' : '白水渡'}一段按例出现；V1 没有独立的巡山 NPC 状态，因此只记录日程，不伪造 npc.move 或库存移动。`,
-  );
+  const location = scheduleSeedLocation(input.schedule.scheduleId);
+  if (!location) {
+    fail(
+      `schedule ${input.schedule.scheduleId} has no visible patrol location`,
+    );
+  }
+  const { route, step } = patrolRouteStep(handler.routeId, location);
+  return activityBuild({
+    handler: input,
+    activityId: step.activityKey,
+    location,
+    category: 'patrol',
+    summary: step.visibleEvidence.text,
+    evidenceRefs: [
+      ...step.visibleEvidence.sourceRefs,
+      ...route.summary.sourceRefs,
+    ],
+    detail: `${
+      handler.patrolLeg === 'foothill' ? '接引亭' : '白水渡'
+    }一段巡山按例出现：${step.visibleEvidence.text}`,
+  });
 }
 
 function wanqiaoHerbOrder(input: ClockScheduleHandlerInput): ClockProgramBuild {
@@ -1075,10 +1177,25 @@ function searchChangqi(input: ClockScheduleHandlerInput): ClockProgramBuild {
       '常青仍为 active，镇里尚未形成搜寻依据；本日只保留日程，不伪造证词。',
     );
   }
-  return markerBuild(
-    input,
-    `镇里沿${handler.searchRoute.map((entry) => locationLabel(entry)).join('→')}问询阿禾、镇渡船工与巡山，证词来自 ${handler.witnessRefs.map((ref) => ref.refId).join('、')}；V1 没有通用事件事实，本日程作为可回看的搜寻记录，不取走遗藏。`,
-  );
+  const location =
+    scheduleSeedLocation(input.schedule.scheduleId) ?? handler.searchRoute[0];
+  if (!location) {
+    fail('the Changqi search has no visible search location');
+  }
+  return activityBuild({
+    handler: input,
+    activityId: SEARCH_CHANGQI_ACTIVITY_ID,
+    location,
+    category: 'search',
+    summary:
+      '常青没有按日到药铺送货，镇里沿白水渡到柳坡问询阿禾、镇渡船工与巡山，派人搜寻；只在渡埠与坡面寻人，不进入芦苇后的旧泊位。',
+    evidenceRefs: handler.witnessRefs,
+    detail: `搜寻从${locationLabel(location)}起，沿${handler.searchRoute
+      .map((entry) => locationLabel(entry))
+      .join('到')}问询；证词来自 ${handler.witnessRefs
+      .map((ref) => ref.refId)
+      .join('、')}，只记录可见搜寻，不取走遗藏、不推断死因。`,
+  });
 }
 
 function terminalDemo(

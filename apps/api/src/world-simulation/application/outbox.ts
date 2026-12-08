@@ -66,6 +66,9 @@ export function compactWorldFactRef(fact: WorldFactV1): WorldAppliedFactRefV1 {
     case 'schedule.created':
       ref = fact.scheduleId;
       break;
+    case 'activity.observed':
+      ref = fact.activityId;
+      break;
   }
   return WorldAppliedFactRefV1Schema.parse({ kind: fact.kind, ref });
 }

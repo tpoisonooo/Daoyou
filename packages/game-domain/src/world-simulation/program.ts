@@ -47,7 +47,17 @@ export const WORLD_MUTATION_OP_KINDS = [
   'relation.upsert',
   'doctrine.revise',
   'schedule.create',
+  'activity.observe',
 ] as const;
+
+export const WORLD_ACTIVITY_CATEGORIES = [
+  'ferry',
+  'patrol',
+  'search',
+  'custom',
+] as const;
+
+export const WORLD_ACTIVITY_SUMMARY_MAX_LENGTH = 280;
 
 export const WORLD_STOCK_TRANSFER_REASONS = [
   'harvest',
@@ -247,6 +257,20 @@ export const WorldScheduleCreateOperationSchema = z.strictObject({
   intent: WorldTransitionIntentSchema,
 });
 
+/**
+ * Records a publicly visible schedule activity as a durable world fact. It
+ * never mutates stocks, caches, populations or NPC state; only the world may
+ * propose it, and its location must be a registered place.
+ */
+export const WorldActivityObserveOperationSchema = z.strictObject({
+  op: z.literal('activity.observe'),
+  activityId: WorldStableIdSchema,
+  location: WorldLocationRefSchema,
+  category: z.enum(WORLD_ACTIVITY_CATEGORIES),
+  summary: z.string().trim().min(1).max(WORLD_ACTIVITY_SUMMARY_MAX_LENGTH),
+  evidenceRefs: z.array(WorldKnowledgeRefSchema).min(1).max(16),
+});
+
 export const WorldMutationOperationSchema = z.discriminatedUnion('op', [
   WorldAssertWorldRevisionOperationSchema,
   WorldAssertStockRevisionOperationSchema,
@@ -264,6 +288,7 @@ export const WorldMutationOperationSchema = z.discriminatedUnion('op', [
   WorldRelationUpsertOperationSchema,
   WorldDoctrineReviseOperationSchema,
   WorldScheduleCreateOperationSchema,
+  WorldActivityObserveOperationSchema,
 ]);
 
 export const WorldMutationProgramV1Schema = z.strictObject({
@@ -273,6 +298,7 @@ export const WorldMutationProgramV1Schema = z.strictObject({
 });
 
 export type WorldMutationOpKind = (typeof WORLD_MUTATION_OP_KINDS)[number];
+export type WorldActivityCategory = (typeof WORLD_ACTIVITY_CATEGORIES)[number];
 export type WorldMutationOperation = z.infer<
   typeof WorldMutationOperationSchema
 >;

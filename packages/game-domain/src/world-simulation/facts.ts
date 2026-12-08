@@ -19,7 +19,11 @@ import {
   sameWorldLocation,
 } from './identity.js';
 import { WorldPopulationCohortRefSchema } from './populations.js';
-import { WORLD_STOCK_TRANSFER_REASONS } from './program.js';
+import {
+  WORLD_ACTIVITY_CATEGORIES,
+  WORLD_ACTIVITY_SUMMARY_MAX_LENGTH,
+  WORLD_STOCK_TRANSFER_REASONS,
+} from './program.js';
 import {
   WorldResourceLedgerAccountRefSchema,
   WorldStockRefSchema,
@@ -39,6 +43,7 @@ export const WORLD_FACT_KINDS = [
   'relation.updated',
   'doctrine.revised',
   'schedule.created',
+  'activity.observed',
 ] as const;
 
 export const WorldStockGrownFactSchema = z.strictObject({
@@ -175,6 +180,21 @@ export const WorldScheduleCreatedFactSchema = z.strictObject({
   dueTick: WorldTickSchema,
 });
 
+/**
+ * A durable, publicly observable activity recorded by the world clock. The
+ * fact only restates the proposal; it never carries state mutation. UI readers
+ * query applied facts by this kind (newest worldRevision first), match a place
+ * panel by `location`, and use `activityId` as the compact publication ref.
+ */
+export const WorldActivityObservedFactSchema = z.strictObject({
+  kind: z.literal('activity.observed'),
+  activityId: WorldStableIdSchema,
+  location: WorldLocationRefSchema,
+  category: z.enum(WORLD_ACTIVITY_CATEGORIES),
+  summary: z.string().trim().min(1).max(WORLD_ACTIVITY_SUMMARY_MAX_LENGTH),
+  evidenceRefs: z.array(WorldKnowledgeRefSchema).min(1).max(16),
+});
+
 export const WorldFactV1Schema = z.discriminatedUnion('kind', [
   WorldStockGrownFactSchema,
   WorldStockSettledFactSchema,
@@ -188,6 +208,7 @@ export const WorldFactV1Schema = z.discriminatedUnion('kind', [
   WorldRelationUpdatedFactSchema,
   WorldDoctrineRevisedFactSchema,
   WorldScheduleCreatedFactSchema,
+  WorldActivityObservedFactSchema,
 ]);
 
 export type WorldFactV1 = z.infer<typeof WorldFactV1Schema>;

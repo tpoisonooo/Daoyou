@@ -179,6 +179,23 @@ export function checkWorldStoryProtection(input: {
         );
       }
       return null;
+    case 'activity.observe':
+      // A visible activity moves nothing. The world may still record the
+      // public ferry/patrol/search schedules that pass a silent place, because
+      // their content already keeps clear of the protected facility window.
+      // Free-form custom narration stays rejected inside a silent location.
+      if (
+        isSilentLocation(op.location, catalogIndex) &&
+        op.category === 'custom'
+      ) {
+        return createWorldSimulationRejection(
+          'validation',
+          'silent_location',
+          'A silent story location only accepts public schedule activities',
+          context,
+        );
+      }
+      return null;
     case 'stock.grow':
     case 'stock.settle':
     case 'cache.decay':

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import * as publicWorldSimulation from '../public/world-simulation.js';
 import {
   WORLD_FACT_KINDS,
+  WorldActivityObservedFactSchema,
   WorldFactV1Schema,
   WorldNpcMovedFactSchema,
   WorldStockSettledFactSchema,
@@ -122,6 +123,14 @@ const validFacts: WorldFactV1[] = [
     fromTick: 90,
     toTick: 92,
   },
+  {
+    kind: 'activity.observed',
+    activityId: 'activity.baishui-town.dawn-ferry',
+    location: ferry,
+    category: 'ferry',
+    summary: '镇渡天亮从白水镇开船，横渡到白水渡石阶靠岸。',
+    evidenceRefs: [{ source: 'content', refId: 'town-ferry' }],
+  },
 ];
 
 describe('world facts', () => {
@@ -159,6 +168,33 @@ describe('world facts', () => {
       { ...settled, extra: true },
       { kind: 'stock.settled', stock: { location: ferry } },
       { ...settled, kind: 'stock.grown' },
+    ]) {
+      expect(() => WorldFactV1Schema.parse(invalid)).toThrow();
+    }
+  });
+
+  it('accepts a bounded activity observation fact and rejects smuggled state', () => {
+    const observed = validFacts.find(
+      (fact) => fact.kind === 'activity.observed',
+    );
+    if (!observed) throw new Error('Expected an activity observation fact');
+    expect(WorldActivityObservedFactSchema.parse(observed)).toEqual(observed);
+    expect(publicWorldSimulation.WorldActivityObservedFactSchema).toBe(
+      WorldActivityObservedFactSchema,
+    );
+    for (const invalid of [
+      { ...observed, category: 'raid' },
+      { ...observed, summary: '   ' },
+      { ...observed, summary: 'x'.repeat(281) },
+      { ...observed, evidenceRefs: [] },
+      { ...observed, activityId: '' },
+      { ...observed, location: { kind: 'map', placeId: 'baishui-ferry' } },
+      {
+        ...observed,
+        stock: { location: ferry, resourceId: 'herb.baijie-root' },
+      },
+      { ...observed, extra: true },
+      { ...observed, kind: 'activity.cancelled' },
     ]) {
       expect(() => WorldFactV1Schema.parse(invalid)).toThrow();
     }

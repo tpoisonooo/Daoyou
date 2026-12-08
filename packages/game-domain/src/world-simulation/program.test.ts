@@ -4,6 +4,7 @@ import * as publicWorldSimulation from '../public/world-simulation.js';
 import { worldMutationProgramHashInput } from './canonical.js';
 import {
   WORLD_MUTATION_OP_KINDS,
+  WorldActivityObserveOperationSchema,
   WorldMutationProgramV1Schema,
   WorldNpcMoveOperationSchema,
   WorldStockSettleOperationSchema,
@@ -147,6 +148,14 @@ const validOps = [
       knowledgeRefs: [],
     },
   },
+  {
+    op: 'activity.observe',
+    activityId: 'activity.baishui-town.dawn-ferry',
+    location: town,
+    category: 'ferry',
+    summary: '镇渡天亮开船，横渡到白水渡。',
+    evidenceRefs: [{ source: 'content', refId: 'town-ferry' }],
+  },
 ];
 
 function programWith(ops: unknown[]) {
@@ -183,6 +192,7 @@ describe('world mutation program', () => {
       'relation.upsert',
       'doctrine.revise',
       'schedule.create',
+      'activity.observe',
     ]);
   });
 
@@ -550,6 +560,53 @@ describe('world mutation program', () => {
       { ...settle, stock: undefined },
       { ...settle, extra: true },
       { ...settle, stock: { resourceId: 'herb.baishui' } },
+    ]) {
+      expect(() =>
+        WorldMutationProgramV1Schema.parse(programWith([op])),
+      ).toThrow();
+    }
+  });
+
+  it('accepts a strict world-only activity observation and trims its summary', () => {
+    const observe = {
+      op: 'activity.observe',
+      activityId: 'activity.huangfeng.patrol-foothill-slope',
+      location: ferry,
+      category: 'patrol',
+      summary: '  巡山沿柳坡与石阶走动，看见采药人先驱离再查货。  ',
+      evidenceRefs: [
+        { source: 'content', refId: 'TN_YUE_01' },
+        { source: 'content', refId: 'foothill-pavilion' },
+      ],
+    };
+    const parsed = WorldActivityObserveOperationSchema.parse(observe);
+    expect(parsed.summary).toBe(
+      '巡山沿柳坡与石阶走动，看见采药人先驱离再查货。',
+    );
+    expect(publicWorldSimulation.WorldActivityObserveOperationSchema).toBe(
+      WorldActivityObserveOperationSchema,
+    );
+    for (const op of [
+      { ...observe, category: 'raid' },
+      { ...observe, category: undefined },
+      { ...observe, summary: '   ' },
+      { ...observe, summary: 'x'.repeat(281) },
+      { ...observe, evidenceRefs: [] },
+      {
+        ...observe,
+        evidenceRefs: Array.from({ length: 17 }, (_, index) => ({
+          source: 'content',
+          refId: `ref.${index}`,
+        })),
+      },
+      { ...observe, evidenceRefs: [{ source: 'sql', refId: 'x' }] },
+      { ...observe, activityId: '' },
+      { ...observe, activityId: 'activity with space' },
+      { ...observe, location: { kind: 'map', placeId: 'baishui-ferry' } },
+      { ...observe, actor: { kind: 'world', id: 'world.baishui' } },
+      { ...observe, expectedRevision: 0 },
+      { ...observe, extra: true },
+      { ...observe, op: 'activity.teleport' },
     ]) {
       expect(() =>
         WorldMutationProgramV1Schema.parse(programWith([op])),

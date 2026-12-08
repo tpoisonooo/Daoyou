@@ -56,6 +56,7 @@ export const WORLD_SIMULATION_V1_ALLOWED_OPS = [
   'relation.upsert',
   'doctrine.revise',
   'schedule.create',
+  'activity.observe',
 ] as const satisfies readonly WorldMutationOpKind[];
 
 export const WORLD_SIMULATION_V1_ALLOWED_TRANSFER_REASONS = [
@@ -91,6 +92,7 @@ export const WORLD_SIMULATION_BUDGETS_V1: WorldSimulationBudgetsV1 = {
     'relation.upsert': 16,
     'doctrine.revise': 8,
     'schedule.create': 16,
+    'activity.observe': 8,
   },
   maxResourceDeltaPerProgram: '9999999999999999',
   maxCacheItemsPerProgram: 64,
@@ -348,6 +350,13 @@ function checkActorAuthority(
             'An actor can only schedule its own future action',
             context,
           );
+    case 'activity.observe':
+      return createWorldSimulationRejection(
+        'validation',
+        'unauthorized_actor',
+        'Only the world can record a visible world activity',
+        context,
+      );
   }
 }
 
@@ -797,6 +806,26 @@ function checkSchedule(
   );
 }
 
+/**
+ * A visible activity is provenance, not state: it must point at a registered
+ * place and carry world-checkable evidence. The silent-location rule lives in
+ * story protection, which keeps the world-only schedule categories exempt.
+ */
+function checkActivityObserve(
+  op: Extract<WorldMutationOperation, { op: 'activity.observe' }>,
+  opIndex: number,
+  actor: WorldActorRef,
+  catalogIndex: WorldSimulationCatalogIndex,
+): WorldSimulationRejection | null {
+  if (!catalogIndex.locationKeys.has(worldLocationKey(op.location))) {
+    return reject('unknown_location', 'Unknown activity location', op, opIndex);
+  }
+  return checkWorldEvidenceRefs(actor, op.evidenceRefs, catalogIndex, {
+    opIndex,
+    op: op.op,
+  });
+}
+
 function checkStaticOperation(
   op: WorldMutationOperation,
   opIndex: number,
@@ -859,6 +888,8 @@ function checkStaticOperation(
       return checkDoctrine(op, opIndex, catalogIndex);
     case 'schedule.create':
       return checkSchedule(op, opIndex, catalogIndex);
+    case 'activity.observe':
+      return checkActivityObserve(op, opIndex, actor, catalogIndex);
   }
 }
 
@@ -893,6 +924,7 @@ function checkProgramBudgets(
   const settledStockKeys = new Set<string>();
   const scheduleIds = new Set<string>();
   const doctrineIds = new Set<string>();
+  const activityIds = new Set<string>();
 
   for (const [index, op] of program.ops.entries()) {
     counts.set(op.op, (counts.get(op.op) ?? 0) + 1);
@@ -1013,6 +1045,17 @@ function checkProgramBudgets(
         );
       }
       doctrineIds.add(op.revision.revisionId);
+    }
+    if (op.op === 'activity.observe') {
+      if (activityIds.has(op.activityId)) {
+        return reject(
+          'duplicate_identifier',
+          `Activity ${op.activityId} is observed more than once`,
+          op,
+          index,
+        );
+      }
+      activityIds.add(op.activityId);
     }
   }
   return null;
