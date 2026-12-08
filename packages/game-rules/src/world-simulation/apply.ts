@@ -527,6 +527,17 @@ function applyGrowth(
       opContext,
     );
   }
+  const settledThisTick = working.facts.some(
+    (fact) =>
+      fact.kind === 'stock.settled' && worldStockKey(fact.stock) === key,
+  );
+  if (settledThisTick) {
+    return rejection(
+      'duplicate_identifier',
+      `Stock ${key} settled at tick ${context.tick} and cannot grow again`,
+      opContext,
+    );
+  }
   const remaining = BigInt(stock.capacity) - BigInt(stock.amount);
   if (BigInt(op.amount) > remaining) {
     return rejection(

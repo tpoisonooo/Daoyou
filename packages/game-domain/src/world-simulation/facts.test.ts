@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import * as publicWorldSimulation from '../public/world-simulation.js';
 import {
   WORLD_FACT_KINDS,
   WorldFactV1Schema,
@@ -147,6 +148,9 @@ describe('world facts', () => {
       toTick: 90,
     } satisfies WorldFactV1;
     expect(WorldStockSettledFactSchema.parse(settled)).toEqual(settled);
+    expect(publicWorldSimulation.WorldStockSettledFactSchema).toBe(
+      WorldStockSettledFactSchema,
+    );
     for (const invalid of [
       { ...settled, toTick: 89 },
       { ...settled, fromTick: -1 },
